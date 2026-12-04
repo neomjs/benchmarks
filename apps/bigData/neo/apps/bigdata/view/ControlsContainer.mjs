@@ -240,7 +240,8 @@ class ControlsContainer extends Container {
      */
     onBufferRowRangeChange(data) {
         if (data.oldValue) {
-            this.grid.body.bufferRowRange = parseInt(data.value.id)
+            const target = this.grid.view?.isConfig?.('bufferRowRange') ? this.grid.view : this.grid.body;
+            target.bufferRowRange = parseInt(data.value.id)
         }
     }
 
@@ -321,7 +322,7 @@ class ControlsContainer extends Container {
 
             me.streamTickCount++;
 
-            const [mountedStart, mountedEnd] = grid.body.mountedRows,
+            const [mountedStart, mountedEnd] = grid.view?.mountedRows || grid.body.mountedRows,
                   visibleSpan                = Math.max(1, mountedEnd - mountedStart),
                   visibleBatch               = Math.min(visibleSpan > 60 ? 60 : 20, visibleSpan),
                   updatedRecords             = [],
