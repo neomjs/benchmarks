@@ -108,10 +108,10 @@ class ViewportController extends Base {
      * @summary Selects a mounted row (or row 0 fallback) through the View-owned selection model.
      */
     selectRow() {
-        let store         = this.getStore('benchmarkGridStore'),
-            {count}       = store,
-            grid          = this.getReference('benchmark-grid'),
-            {mountedRows} = grid.body;
+        let store       = this.getStore('benchmarkGridStore'),
+            {count}     = store,
+            grid        = this.getReference('benchmark-grid'),
+            mountedRows = grid.view?.mountedRows || grid.body.mountedRows;
 
         if (count > 0) {
             let targetIndex = mountedRows[1] > mountedRows[0]
@@ -126,11 +126,11 @@ class ViewportController extends Base {
     }
 
     swapRows() {
-        let store         = this.getStore('benchmarkGridStore'),
-            {count}       = store,
-            grid          = this.getReference('benchmark-grid'),
-            {mountedRows} = grid.body,
-            range         = mountedRows[1] - mountedRows[0];
+        let store       = this.getStore('benchmarkGridStore'),
+            {count}     = store,
+            grid        = this.getReference('benchmark-grid'),
+            mountedRows = grid.view?.mountedRows || grid.body.mountedRows,
+            range       = mountedRows[1] - mountedRows[0];
 
         if (count >= 2 && range >= 2) {
             let baseIndex = mountedRows[0];
