@@ -22,7 +22,7 @@
         "watch-themes": "node ./node_modules/neo.mjs/buildScripts/helpers/watchThemes.mjs"
     },
     "dependencies": {
-        "neo.mjs": "14.0.0"
+        "neo.mjs": "14.1.0"
     },
     "devDependencies": {
         "@fortawesome/fontawesome-free": "^7.3.1",

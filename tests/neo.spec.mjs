@@ -2,7 +2,9 @@ import {test, expect} from '@playwright/test';
 import {
     assertNeoVdomWorkerTopology,
     configureNeoVdomWorker,
+    frameActivityMetrics,
     installWorkerMessageProbeInBrowser,
+    measureFrameActivityInBrowser,
     measureJankInBrowser,
     measurePerformanceInBrowser
 } from './utils/browser-test-helpers.mjs';
@@ -35,6 +37,7 @@ test.beforeEach(async ({page}) => {
         content: `
             (${installWorkerMessageProbeInBrowser.toString()})();
             window.measurePerformance = ${measurePerformanceInBrowser.toString()};
+            window.measureFrameActivity = ${measureFrameActivityInBrowser.toString()};
             window.measureJank        = ${measureJankInBrowser.toString()};
             window.getButtonByText    = ${getButtonByText.toString()};
             window.consoleLogs        = [];
@@ -268,12 +271,14 @@ test('Neo.mjs benchmark: Real-time Feed UI Responsiveness', async ({page}) => {
     await page.getByRole('button', {name: 'Start/Stop Real-time Feed'}).click();
 
     // Measure jank + worker message volume for 4 seconds while the feed is running
-    const {jankMetrics, workerStats} = await page.evaluate(async () => {
+    const {activity, workerStats} = await page.evaluate(async () => {
         window.startWorkerMessageProbe();
-        const jankMetrics = await window.measureJank(4000);
+        const activity = await window.measureFrameActivity(() => window.measureJank(4000));
         const workerStats = window.stopWorkerMessageProbe();
-        return {jankMetrics, workerStats};
+        return {activity, workerStats};
     });
+    const jankMetrics = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('Real-time feed', activity))});
 
     // Stop the feed
     await page.getByRole('button', {name: 'Start/Stop Real-time Feed'}).click();
@@ -300,9 +305,9 @@ test('Neo.mjs benchmark: Heavy Calculation (App Worker) UI Responsiveness', asyn
     await page.getByRole('button', {name: 'Run Heavy Calculation', exact: true}).click();
 
     // Measure jank for 4 seconds while the calculation is running
-    const jankMetrics = await page.evaluate(() => {
-        return window.measureJank(4000);
-    });
+    const activity = await page.evaluate(() => window.measureFrameActivity(() => window.measureJank(4000)));
+    const jankMetrics = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('App Worker calculation', activity))});
 
     // Wait for the calculation to finish to ensure the test doesn't end prematurely
     await page.waitForFunction(() => {
@@ -331,9 +336,9 @@ test('Neo.mjs benchmark: Heavy Calculation (Task Worker) UI Responsiveness', asy
     await page.getByRole('button', {name: 'Run Heavy Calculation (Task Worker)'}).click();
 
     // Measure jank for 4 seconds while the calculation is running
-    const jankMetrics = await page.evaluate(() => {
-        return window.measureJank(4000);
-    });
+    const activity = await page.evaluate(() => window.measureFrameActivity(() => window.measureJank(4000)));
+    const jankMetrics = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('Task Worker calculation', activity))});
 
     // Wait for the calculation to finish
     await page.waitForFunction(() => {

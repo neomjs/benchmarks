@@ -1,0 +1,31 @@
+name: Neo Benchmark Contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/neo-benchmark-contracts.yml'
+      - 'apps/bigData/neo/**'
+      - 'apps/interactive-benchmark-neo/**'
+      - 'package*.json'
+      - 'playwright.config.mjs'
+      - 'scripts/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/setup.mjs --neo-only --skip-root-install
+      - run: npm run test:harness-contracts

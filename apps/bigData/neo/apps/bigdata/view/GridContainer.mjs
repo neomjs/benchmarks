@@ -67,6 +67,15 @@ class GridContainer extends BaseGridContainer {
             columns.push({dataField: 'number' + i, text: 'Number ' + i})
         }
 
+        if (new URLSearchParams(Neo.config.url?.search).get('lockedColumns') === 'true') {
+            columns.find(column => column.dataField === 'counter').locked = 'start';
+
+            const endColumn = columns.find(column => column.dataField === 'number7');
+            if (endColumn) {
+                endColumn.locked = 'end'
+            }
+        }
+
         this.columns = columns;
 
         this.store.amountColumns = value;

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
     assertNeoVdomWorkerTopology,
+    getLockedGridRegionsInBrowser,
     isCellInViewportInBrowser,
     measureMainThreadProbeInBrowser
 } from './utils/browser-test-helpers.mjs';
@@ -22,7 +23,29 @@ import {
     writeEngineProvenance
 } from '../scripts/setup.mjs';
 
+const expectedEngine = JSON.parse(fs.readFileSync(new URL('../apps/bigData/neo/package.json', import.meta.url))).dependencies['neo.mjs'];
+
 test.describe('Benchmark harness measurement, isolation, and setup contracts (#15)', () => {
+    test('the locked benchmark finds the centre between pinned regions without using DOM order', async ({page}) => {
+        await page.addInitScript({content: `window.getLockedGridRegions = ${getLockedGridRegionsInBrowser.toString()};`});
+        await page.goto('/apps/bigdata/?lockedColumns=true');
+        await page.waitForFunction(() => window.getLockedGridRegions(document.querySelector('.neo-grid-view')));
+        const regions = await page.evaluate(() => {
+            const view = document.querySelector('.neo-grid-view');
+            const {start, center, end} = window.getLockedGridRegions(view);
+            return {
+                startsWithPinnedBody: view.querySelector('.neo-grid-body') === start,
+                centerHasName: Boolean(center.querySelector('.neo-grid-cell[data-field="firstname"]')),
+                endHasPinnedValue: Boolean(end.querySelector('.neo-grid-cell[data-field="number7"]'))
+            };
+        });
+        expect(regions).toEqual({startsWithPinnedBody: true, centerHasName: true, endHasPinnedValue: true});
+
+        const config = buildBenchmarkConfig(['--framework=neo', '--suite=locked-columns', '--runs=5']);
+        expect(config.suitesToRun).toEqual(['locked-columns']);
+        expect(config.buildChildEnv('neo', 'locked-columns').APP).toBe('bigData');
+    });
+
     test('RA-1: buffered offscreen cell at 18 ms does not end 2D TVS before entering viewport at 60 ms', async ({ page }) => {
         await page.setContent(`
             <div class="neo-grid-view" style="position:relative;width:600px;height:300px;overflow:hidden;"></div>
@@ -97,7 +120,9 @@ test.describe('Benchmark harness measurement, isolation, and setup contracts (#1
 
         const topology = await assertNeoVdomWorkerTopology(page);
         expect(topology.engineProvenance).toBeTruthy();
-        expect(topology.engineProvenance.version).toBe('14.0.0');
+        if (topology.engineProvenance.source === 'npm-package') {
+            expect(topology.engineProvenance.version).toBe(expectedEngine);
+        }
         expect(['npm-package', 'local-overlay']).toContain(topology.engineProvenance.source);
 
         const bufferCheck = await page.evaluate(async () => {

@@ -7,7 +7,8 @@ import {
     measureJankInBrowser,
     measureMainThreadProbeInBrowser,
     measurePerformanceInBrowser,
-    measureUiUpdatePerformanceInBrowser
+    measureUiUpdatePerformanceInBrowser,
+    selectBigDataComboboxItemInBrowser
 } from './utils/browser-test-helpers.mjs';
 
 const getNeoGridNames = () => {
@@ -17,39 +18,6 @@ const getNeoGridNames = () => {
         if (cell) names.push(cell.textContent.trim());
     }
     return names;
-};
-
-const selectComboboxItem = (labelText, itemText) => {
-    return new Promise((resolve, reject) => {
-        const findLabel = (text) => Array.from(document.querySelectorAll('label')).find(l => l.textContent === text);
-        const label = findLabel(labelText);
-        if (!label) {
-            return reject(new Error(`Label "${labelText}" not found.`));
-        }
-        const combobox = label.closest('.neo-combobox');
-        if (!combobox) {
-            return reject(new Error(`Combobox not found for label "${labelText}".`));
-        }
-        const trigger = combobox.querySelector('.fa-caret-down');
-        if (!trigger) {
-            return reject(new Error(`Combobox trigger not found for label "${labelText}".`));
-        }
-
-        const pickerObserver = new MutationObserver((mutations, observer) => {
-            const picker = document.getElementById(`${combobox.id}__picker`);
-            if (picker && picker.getBoundingClientRect().height > 0) {
-                const item = Array.from(picker.querySelectorAll('li')).find(li => li.textContent.trim() === itemText);
-                if (item) {
-                    observer.disconnect();
-                    item.click();
-                    resolve();
-                }
-            }
-        });
-        pickerObserver.observe(document.body, { attributes: true, childList: true, subtree: true });
-
-        trigger.click();
-    });
 };
 
 test.beforeEach(async ({page}) => {
@@ -64,7 +32,7 @@ test.beforeEach(async ({page}) => {
             window.measurePerformance         = ${measurePerformanceInBrowser.toString()};
             window.measureUiUpdatePerformance = ${measureUiUpdatePerformanceInBrowser.toString()};
             window.measureMainThreadProbe     = ${measureMainThreadProbeInBrowser.toString()};
-            window.selectComboboxItem         = ${selectComboboxItem.toString()};
+            window.selectComboboxItem         = ${selectBigDataComboboxItemInBrowser.toString()};
             window.consoleLogs                = [];
         `
     });

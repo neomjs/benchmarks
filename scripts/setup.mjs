@@ -17,7 +17,7 @@ export const neoAppPaths = [
 ];
 
 /**
- * @summary Enforces Node.js `>= 24.0.0` as required by `neo.mjs@14.0.0`.
+ * @summary Enforces Node.js `>= 24.0.0` as required by the Neo.mjs engine.
  * @param {string} [versionString=process.versions.node]
  */
 export function assertSupportedNodeVersion(versionString = process.versions.node) {
@@ -57,7 +57,7 @@ function hashWorkerManager(targetNeoDir) {
 
 /**
  * @summary Purges `<app>/node_modules/neo.mjs` before `npm install` when switching back from a local `--engine-path` overlay,
- * preventing npm from retaining overlaid files when the `package.json` version (`14.0.0`) matches.
+ * preventing npm from retaining overlaid files when the `package.json` versions match.
  * @param {string} appFullPath
  * @returns {boolean} True when a prior local overlay was removed.
  */

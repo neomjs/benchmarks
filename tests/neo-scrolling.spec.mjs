@@ -2,7 +2,9 @@ import {test, expect} from '@playwright/test';
 import {
     assertNeoVdomWorkerTopology,
     configureNeoVdomWorker,
+    frameActivityMetrics,
     installWorkerMessageProbeInBrowser,
+    measureFrameActivityInBrowser,
     measureJankInBrowser,
     measurePerformanceInBrowser
 } from './utils/browser-test-helpers.mjs';
@@ -122,6 +124,7 @@ test.beforeEach(async ({page}) => {
         content: `
             (${installWorkerMessageProbeInBrowser.toString()})();
             window.measurePerformance = ${measurePerformanceInBrowser.toString()};
+            window.measureFrameActivity = ${measureFrameActivityInBrowser.toString()};
             window.measureJank        = ${measureJankInBrowser.toString()};
             window.runDiscreteScrollBenchmark = ${runDiscreteScrollBenchmark.toString()};
         `
@@ -152,13 +155,15 @@ test('Neo.mjs benchmark: Scrolling Performance Under Duress 10k Rows UI Responsi
     const gridRenderOffset = 3; // Fixed offset due to headers and buffering (set to 3 as per user)
 
     // Measure discrete scrolling fluidity + worker message volume
-    const { results, workerStats } = await page.evaluate(async (params) => {
-        const { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset } = params;
+    const {activity, workerStats} = await page.evaluate(async ({scrollAmountRows, numScrolls, rowHeight, gridRenderOffset}) => {
         window.startWorkerMessageProbe();
-        const results     = await window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset);
-        const workerStats = window.stopWorkerMessageProbe();
-        return { results, workerStats };
-    }, { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset });
+        const activity = await window.measureFrameActivity(
+            () => window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset)
+        );
+        return {activity, workerStats: window.stopWorkerMessageProbe()};
+    }, {scrollAmountRows, numScrolls, rowHeight, gridRenderOffset});
+    const results = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('Discrete scroll', activity))});
 
     // Stop the feed
     await page.getByRole('button', {name: 'Start/Stop Real-time Feed'}).click();
@@ -207,13 +212,15 @@ test('Neo.mjs benchmark: Scrolling Performance Under Duress 100k Rows UI Respons
     const gridRenderOffset = 3; // Fixed offset due to headers and buffering (set to 3 as per user)
 
     // Measure discrete scrolling fluidity + worker message volume
-    const { results, workerStats } = await page.evaluate(async (params) => {
-        const { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset } = params;
+    const {activity, workerStats} = await page.evaluate(async ({scrollAmountRows, numScrolls, rowHeight, gridRenderOffset}) => {
         window.startWorkerMessageProbe();
-        const results     = await window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset);
-        const workerStats = window.stopWorkerMessageProbe();
-        return { results, workerStats };
-    }, { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset });
+        const activity = await window.measureFrameActivity(
+            () => window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset)
+        );
+        return {activity, workerStats: window.stopWorkerMessageProbe()};
+    }, {scrollAmountRows, numScrolls, rowHeight, gridRenderOffset});
+    const results = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('Discrete scroll', activity))});
 
     // Stop the feed
     await page.getByRole('button', {name: 'Start/Stop Real-time Feed'}).click();
@@ -268,13 +275,15 @@ test('Neo.mjs benchmark: Scrolling Performance Under Duress 1M Rows UI Responsiv
     const gridRenderOffset = 3; // Fixed offset due to headers and buffering (set to 3 as per user)
 
     // Measure discrete scrolling fluidity + worker message volume
-    const { results, workerStats } = await page.evaluate(async (params) => {
-        const { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset } = params;
+    const {activity, workerStats} = await page.evaluate(async ({scrollAmountRows, numScrolls, rowHeight, gridRenderOffset}) => {
         window.startWorkerMessageProbe();
-        const results     = await window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset);
-        const workerStats = window.stopWorkerMessageProbe();
-        return { results, workerStats };
-    }, { scrollAmountRows, numScrolls, rowHeight, gridRenderOffset });
+        const activity = await window.measureFrameActivity(
+            () => window.runDiscreteScrollBenchmark(scrollAmountRows, numScrolls, rowHeight, gridRenderOffset)
+        );
+        return {activity, workerStats: window.stopWorkerMessageProbe()};
+    }, {scrollAmountRows, numScrolls, rowHeight, gridRenderOffset});
+    const results = activity.result;
+    test.info().annotations.push({type: 'performance', description: JSON.stringify(frameActivityMetrics('Discrete scroll', activity))});
 
     // Stop the feed
     await page.getByRole('button', {name: 'Start/Stop Real-time Feed'}).click();

@@ -135,6 +135,64 @@ export const measureJankInBrowser = (duration) => {
 };
 
 /**
+ * @summary Captures frame cadence and browser Long Tasks over an existing async benchmark workload.
+ * @param {Function} run
+ * @returns {Promise<Object>}
+ */
+export const measureFrameActivityInBrowser = async run => {
+    let firstFrame, lastFrame, frameCount = 0, maxFrameGapMs = 0, request;
+    const longTasks = [];
+    const supported = typeof PerformanceObserver !== 'undefined' &&
+        PerformanceObserver.supportedEntryTypes?.includes('longtask');
+    const observer = supported ? new PerformanceObserver(list => longTasks.push(...list.getEntries())) : null;
+
+    const frame = timestamp => {
+        firstFrame ??= timestamp;
+        if (lastFrame !== undefined) {
+            maxFrameGapMs = Math.max(maxFrameGapMs, timestamp - lastFrame)
+        }
+        lastFrame = timestamp;
+        frameCount++;
+        request = requestAnimationFrame(frame);
+    };
+
+    observer?.observe({type: 'longtask'});
+    request = requestAnimationFrame(frame);
+
+    try {
+        const result = await run();
+        if (observer) {
+            longTasks.push(...observer.takeRecords());
+        }
+        return {
+            result,
+            averageFps: frameCount > 1 ? 1000 * (frameCount - 1) / (lastFrame - firstFrame) : null,
+            maxFrameGapMs,
+            longTaskCount: supported ? longTasks.length : null,
+            longTaskTotalBlockingMs: supported ? longTasks.reduce((sum, task) => sum + Math.max(0, task.duration - 50), 0) : null
+        };
+    } finally {
+        cancelAnimationFrame(request);
+        observer?.disconnect();
+    }
+};
+
+/**
+ * @summary Converts a frame-activity measurement to named numeric reporter annotations.
+ * @param {string} name
+ * @param {Object} measurement
+ * @returns {Object}
+ */
+export const frameActivityMetrics = (name, {averageFps, maxFrameGapMs, longTaskCount, longTaskTotalBlockingMs}) => ({
+    ...(averageFps === null ? {} : {[name + ' (FPS)']: averageFps}),
+    [name + ' (Max RAF Delta ms)']: maxFrameGapMs,
+    ...(longTaskCount === null ? {} : {
+        [name + ' (Long Tasks)']: longTaskCount,
+        [name + ' (Long Task Block ms)']: longTaskTotalBlockingMs
+    })
+});
+
+/**
  * @summary Measures main-thread responsiveness (max RAF frame delta, long frames >50ms, LongTask blocking)
  * alongside Total Time to Valid State (TVS) while `action(passThrough)` settles `condition(passThrough)`.
  * @param {string} testName - Identifier for error and timeout reporting.
@@ -180,6 +238,12 @@ export const measureMainThreadProbeInBrowser = (testName, action, condition, pas
             settled = true;
             const finalGap = endTime - lastFrameTime;
             if (finalGap > 0) frameDeltas.push(finalGap);
+            if (longTaskObserver) {
+                for (const entry of longTaskObserver.takeRecords()) {
+                    longTaskCount++;
+                    longTaskTotalBlockingMs += Math.max(0, entry.duration - 50);
+                }
+            }
             cleanup();
             const maxRafDeltaMs = frameDeltas.length > 0 ? Math.max(...frameDeltas) : 0;
             const longFrameCount = frameDeltas.filter(d => d > 50).length;
@@ -246,19 +310,76 @@ export const measureMainThreadProbeInBrowser = (testName, action, condition, pas
 };
 
 /**
+ * @summary Selects an item from a BigData setting's popup in the browser.
+ * @param {string} labelText
+ * @param {string} itemText
+ * @returns {Promise<void>}
+ */
+export const selectBigDataComboboxItemInBrowser = (labelText, itemText) => {
+    return new Promise((resolve, reject) => {
+        const findLabel = (text) => Array.from(document.querySelectorAll('label')).find(l => l.textContent === text);
+        const label = findLabel(labelText);
+        if (!label) {
+            return reject(new Error(`Label "${labelText}" not found.`));
+        }
+        const combobox = label.closest('.neo-combobox');
+        if (!combobox) {
+            return reject(new Error(`Combobox not found for label "${labelText}".`));
+        }
+        const trigger = combobox.querySelector('.fa-caret-down');
+        if (!trigger) {
+            return reject(new Error(`Combobox trigger not found for label "${labelText}".`));
+        }
+
+        const pickerObserver = new MutationObserver((mutations, observer) => {
+            const picker = document.getElementById(`${combobox.id}__picker`);
+            if (picker && picker.getBoundingClientRect().height > 0) {
+                const item = Array.from(picker.querySelectorAll('li')).find(li => li.textContent.trim() === itemText);
+                if (item) {
+                    observer.disconnect();
+                    item.click();
+                    resolve();
+                }
+            }
+        });
+        pickerObserver.observe(document.body, { attributes: true, childList: true, subtree: true });
+
+        trigger.click();
+    });
+};
+
+/**
+ * @summary Resolves the three BigData regions by the fields pinned in the locked-column scenario.
+ * @param {HTMLElement|null} view
+ * @returns {{start: HTMLElement, center: HTMLElement, end: HTMLElement}|null}
+ */
+export const getLockedGridRegionsInBrowser = view => {
+    const bodies = Array.from(view?.querySelectorAll('.neo-grid-body') ?? []);
+    if (bodies.length !== 3) return null;
+
+    const start = bodies.find(body => body.querySelector('.neo-grid-cell[data-field="counter"]'));
+    const end   = bodies.find(body => body.querySelector('.neo-grid-cell[data-field="number7"]'));
+    if (!start || !end || start === end) return null;
+
+    const center = bodies.find(body => body !== start && body !== end);
+    return center.querySelector('.neo-grid-cell[data-field]') ? {start, center, end} : null;
+};
+
+/**
  * @summary Checks that a target grid cell is non-empty AND visually inside `.neo-grid-view` along both X and Y axes
  * (rejecting offscreen buffered rows/columns until scroll sync and DOM translation bring the cell into the viewport).
  * @param {HTMLElement|null} vScroller - The `.neo-grid-view` scroll viewport element.
  * @param {number|string} rowId - Logical `data-row-id` of the target row.
  * @param {string|null} [field=null] - Optional `data-field` of the target column cell (`null` checks the row's first cell).
+ * @param {HTMLElement|null} [body=null] - Search a specific region and honor its clipping wrapper.
  * @returns {boolean}
  */
-export const isCellInViewportInBrowser = (vScroller, rowId, field = null) => {
+export const isCellInViewportInBrowser = (vScroller, rowId, field = null, body = null) => {
     if (!vScroller) return false;
     const selector = field
         ? `.neo-grid-row[data-row-id="${rowId}"] .neo-grid-cell[data-field="${field}"]`
         : `.neo-grid-row[data-row-id="${rowId}"] .neo-grid-cell`;
-    const cell = vScroller.querySelector(selector);
+    const cell = (body ?? vScroller).querySelector(selector);
     if (!cell || cell.textContent.trim().length === 0) return false;
 
     const viewRect = vScroller.getBoundingClientRect();
@@ -267,7 +388,9 @@ export const isCellInViewportInBrowser = (vScroller, rowId, field = null) => {
         return false;
     }
 
-    const visibleWidth  = Math.min(cellRect.right, viewRect.right) - Math.max(cellRect.left, viewRect.left);
+    const regionRect    = body?.parentElement?.getBoundingClientRect() ?? viewRect;
+    const visibleWidth  = Math.min(cellRect.right, viewRect.right, regionRect.right) -
+        Math.max(cellRect.left, viewRect.left, regionRect.left);
     const visibleHeight = Math.min(cellRect.bottom, viewRect.bottom) - Math.max(cellRect.top, viewRect.top);
 
     return visibleWidth >= Math.min(8, cellRect.width * 0.25) &&

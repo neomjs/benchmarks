@@ -27,12 +27,12 @@ Next, run the setup script (`node:fs`-only, zero external pre-install imports) t
 npm run setup
 ```
 
-To install and build only the Neo.mjs benchmark apps, or overlay a local `neomjs/neo` checkout when benchmarking an unmerged Engine branch (re-running without `--engine-path` automatically removes `.neo-engine-overlay.json` and restores the clean published `neo.mjs@14.0.0` npm package):
+To install and build only the Neo.mjs benchmark apps, or overlay a local `neomjs/neo` checkout when benchmarking an unmerged Engine branch (re-running without `--engine-path` automatically removes the overlay and restores the published engine pinned by the apps):
 
 ```bash
 node scripts/setup.mjs --neo-only
 node scripts/setup.mjs --neo-only --engine-path=../neo
-# Switch cleanly back from a local overlay to published neo.mjs@14.0.0:
+# Switch cleanly back from a local overlay to the published version:
 node scripts/setup.mjs --neo-only
 ```
 
@@ -74,6 +74,21 @@ npm run benchmark:accurate:angular-scrolling -- --runs=1
 ```bash
 npm run benchmark:accurate:react-big-data
 ```
+
+### Grid ownership baseline
+
+Run the published baseline on Chromium production with one worker and no throttling. Use distinct result buckets for the published engine and a candidate, and free port 8080 before starting.
+
+```bash
+node scripts/setup.mjs --neo-only
+node scripts/run-benchmarks.mjs --framework=neo --suite=all --projects=chromium-prod --runs=5 --result-bucket=published-14.1
+node scripts/run-benchmarks.mjs --framework=neo --suite=locked-columns --projects=chromium-prod --runs=5 --result-bucket=published-14.1
+npm run test:harness-contracts
+```
+
+`--suite=all` runs the existing duration, scrolling, and big-data specs. The separate `locked-columns` suite adds 100,000 rows × 200 columns with both flanks locked, plus a stream at the existing feed rate with record changes and selection measured in all three regions. The raw JSON includes the measured render-gated time to valid state and frame data. Paint-opportunity timing starts at the scroll request and ends two animation callbacks after the content becomes visible.
+
+For an Engine candidate, use `node scripts/setup.mjs --neo-only --engine-path=../neo` and repeat both runner commands with a candidate-specific `--result-bucket`. Check the emitted `engineProvenance` for the expected checkout and commit. Compare on the same machine and browser, treating a slower latency, more blocking, or lower frame rate outside the published run-to-run spread as a regression to investigate.
 
 ## 4. Viewing the Reports
 
