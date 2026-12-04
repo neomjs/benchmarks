@@ -177,7 +177,7 @@ export function buildBenchmarkConfig(args = process.argv.slice(2), env = process
             FRAMEWORK       : fw,
             NEO_CPU_THROTTLE: String(cpuThrottle)
         };
-        if (s === 'big-data') {
+        if (s === 'big-data' || s === 'locked-columns') {
             childEnv.APP = 'bigData';
         } else {
             delete childEnv.APP;
@@ -257,9 +257,10 @@ export async function main() {
 
     const specFiles = {
         neo: {
-            duration  : 'tests/neo.spec.mjs',
-            scrolling : 'tests/neo-scrolling.spec.mjs',
-            'big-data': 'tests/neo-big-data.spec.mjs'
+            duration        : 'tests/neo.spec.mjs',
+            scrolling       : 'tests/neo-scrolling.spec.mjs',
+            'big-data'      : 'tests/neo-big-data.spec.mjs',
+            'locked-columns': 'tests/neo-locked-columns.spec.mjs'
         },
         react: {
             duration  : 'tests/react.spec.mjs',
