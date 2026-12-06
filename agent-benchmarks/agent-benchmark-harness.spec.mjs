@@ -7,6 +7,10 @@ import os                    from 'node:os';
 import path                  from 'path';
 import {generateRows}        from './tasks/grid-100k-multi-window/data/generateRows.mjs';
 import {
+    renderMarkdown,
+    summarizeManifests
+} from '../scripts/generate-agent-benchmark-summary.mjs';
+import {
     ARMS,
     adaptTranscriptEntry,
     allocateFreePort,
@@ -249,10 +253,10 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
         const armBPkg = await fs.readJson(path.join(armBDir, 'package.json')),
               armCPkg = await fs.readJson(path.join(armCDir, 'package.json'));
-        expect(armBPkg.dependencies['neo.mjs']).toBe('14.0.0');
-        expect(armCPkg.dependencies['neo.mjs']).toBe('14.0.0');
-        expect(armBPkg.devDependencies['neo-agent-skills']).toBe('2.9.3');
-        expect(armCPkg.devDependencies['neo-agent-skills']).toBe('2.9.3');
+        expect(armBPkg.dependencies['neo.mjs']).toBe('14.1.0');
+        expect(armCPkg.dependencies['neo.mjs']).toBe('14.1.0');
+        expect(armBPkg.devDependencies['neo-agent-skills']).toBe('2.18.1');
+        expect(armCPkg.devDependencies['neo-agent-skills']).toBe('2.18.1');
 
         const armAPkg = await fs.readJson(path.join(armADir, 'package.json'));
         for (const ver of [...Object.values(armAPkg.dependencies), ...Object.values(armAPkg.devDependencies)]) {
@@ -465,7 +469,10 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             arm              : 'arm-c-neo-kb-neural-link',
             harness          : 'claude-code',
             model            : 'claude-opus-4-7',
-            versions         : {harnessVersion: '2.1.12', frameworkVersion: 'neo.mjs@14.0.0'},
+            resolvedModel    : 'claude-opus-4-7',
+            turns            : null,
+            costUsd          : null,
+            versions         : {harnessVersion: '2.1.12', frameworkVersion: 'neo.mjs@14.1.0'},
             pass             : true,
             timeToGreenMs    : 150000,
             sessionDurationMs: null,
@@ -521,6 +528,9 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             arm              : 'arm-a-react-ag-grid-mcp',
             harness          : 'codex',
             model            : 'gpt-5.4',
+            resolvedModel    : 'gpt-5.4',
+            turns            : null,
+            costUsd          : null,
             versions         : {harnessVersion: '0.48.0', frameworkVersion: 'ag-grid-community@36.2.0'},
             pass             : false,
             timeToGreenMs    : null,
@@ -542,7 +552,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(report.arms).toHaveLength(2);
         expect(markdown).toContain('claude-code');
         expect(markdown).toContain('claude-opus-4-7');
-        expect(markdown).toContain('neo.mjs@14.0.0');
+        expect(markdown).toContain('neo.mjs@14.1.0');
         expect(markdown).toContain('150000');
         expect(markdown).toContain('N/A');
     });
@@ -1198,7 +1208,10 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             arm              : 'arm-c-neo-kb-neural-link',
             harness          : 'gemini',
             model            : 'gemini-3.1-pro-preview',
-            versions         : {harnessVersion: '0.38.1', frameworkVersion: 'neo.mjs@14.0.0'},
+            resolvedModel    : 'gemini-3.1-pro-preview',
+            turns            : null,
+            costUsd          : null,
+            versions         : {harnessVersion: '0.38.1', frameworkVersion: 'neo.mjs@14.1.0'},
             pass             : true,
             timeToGreenMs    : 35000,
             sessionDurationMs: 40000,
@@ -1530,7 +1543,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             expect(liveRes.telemetry.model).toBe('gemini-3.1-pro-preview');
             expect(liveRes.telemetry.versions).toEqual({
                 harnessVersion  : '0.38.1',
-                frameworkVersion: 'neo.mjs@14.0.0'
+                frameworkVersion: 'neo.mjs@14.1.0'
             });
             expect(liveRes.telemetry.totalTokens).toEqual({
                 inputTokens : 1000,
@@ -2169,7 +2182,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             ]));
             expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.2.0` | LAUNCH_FAILURE |');
             expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.2.0` | FAIL |');
-            expect(combinedMd).toContain('| `arm-b-neo-kb-only` | `codex` | `gpt-5.4` | `neo.mjs@14.0.0` | FAIL |');
+            expect(combinedMd).toContain('| `arm-b-neo-kb-only` | `codex` | `gpt-5.4` | `neo.mjs@14.1.0` | FAIL |');
 
             // Host `~/.codex` and `~/.gemini` profiles remained completely untouched across all runs
             expect(await fs.readFile(path.join(hostCodexDir, 'config.toml'), 'utf8')).toBe(hostConfigContent);
@@ -2181,5 +2194,115 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             if (stagedC) await fs.remove(stagedC.stageRoot);
             await fs.remove(tempRoot);
         }
+    });
+
+    test('--runs repeats a cell in fresh staging and writes one manifest per run, naming the model the transcript reports', async () => {
+        test.setTimeout(120000);
+
+        const outDir  = path.join(os.tmpdir(), `neo-agent-bench-runs-${Date.now()}`),
+              // a workspace reused from the run before would still hold the marker, and this run would end without its result line
+              mockCmd = [
+                  'test ! -e .bench-run-marker',
+                  'touch .bench-run-marker',
+                  'printf \'%s\\n\' \'{"type":"system","claude_code_version":"2.1.119","model":"claude-opus-5-5"}\'',
+                  'printf \'%s\\n\' \'{"type":"result","duration_ms":250,"num_turns":7,"total_cost_usd":0.42,"usage":{"input_tokens":400,"output_tokens":80}}\''
+              ].join(' && ');
+
+        try {
+            execFileSync(
+                process.execPath,
+                [
+                    path.join(ROOT_DIR, 'agent-benchmarks/runner/runAgentBenchmark.mjs'),
+                    '--run-arm', 'arm-b-neo-kb-only',
+                    '--runs', '2',
+                    '--model', 'opus',
+                    '--cmd', mockCmd,
+                    '--no-install',
+                    '--out-dir', outDir
+                ],
+                {cwd: ROOT_DIR, env: process.env, encoding: 'utf8'}
+            );
+
+            for (const run of [1, 2]) {
+                const manifest = await fs.readJson(path.join(outDir, 'arm-b-neo-kb-only', `run-${run}`, 'manifest.json'));
+
+                expect(manifest).toMatchObject({
+                    schema        : 1,
+                    task          : 'grid-100k-multi-window',
+                    arm           : 'arm-b-neo-kb-only',
+                    run,
+                    runs          : 2,
+                    harness       : 'custom-cmd',
+                    harnessVersion: '2.1.119',
+                    requestedModel: 'opus',
+                    model         : 'claude-opus-5-5',
+                    engine        : 'neo.mjs@14.1.0',
+                    skills        : 'neo-agent-skills@2.18.1',
+                    comparable    : false,
+                    turns         : 7,
+                    costUsd       : 0.42,
+                    tokens        : {inputTokens: 400, outputTokens: 80, cachedTokens: 0, total: 480}
+                });
+                expect(manifest.wallTimeMs).toBeGreaterThan(0);
+            }
+
+            expect(await fs.pathExists(path.join(outDir, 'arm-b-neo-kb-only', 'run-3'))).toBe(false);
+        } finally {
+            await fs.remove(outDir);
+        }
+    });
+
+    test('--runs refuses anything but a positive integer before staging an arm', async () => {
+        const outDir = path.join(os.tmpdir(), `neo-agent-bench-runs-bad-${Date.now()}`);
+
+        for (const runs of ['0', '-1', '1.5', 'three']) {
+            expect(() => execFileSync(
+                process.execPath,
+                [path.join(ROOT_DIR, 'agent-benchmarks/runner/runAgentBenchmark.mjs'), '--run-arm', 'arm-b-neo-kb-only', '--runs', runs, '--no-install', '--out-dir', outDir],
+                {cwd: ROOT_DIR, env: process.env, encoding: 'utf8', stdio: 'pipe'}
+            )).toThrow(/--runs takes a positive integer/);
+        }
+        expect(await fs.pathExists(outDir)).toBe(false);
+    });
+
+    test('the summary folds run manifests into one row per cell and counts a failed run instead of dropping it', () => {
+        const manifest = (overrides = {}) => ({
+                  schema    : 1,
+                  task      : 'grid-100k-multi-window',
+                  arm       : 'arm-c-neo-kb-neural-link',
+                  harness   : 'claude-code',
+                  model     : 'claude-opus-5-5',
+                  engine    : 'neo.mjs@14.1.0',
+                  skills    : 'neo-agent-skills@2.18.1',
+                  pass      : true,
+                  comparable: true,
+                  wallTimeMs: 60000,
+                  tokens    : {total: 1000},
+                  turns     : 10,
+                  costUsd   : 1.5,
+                  ...overrides
+              }),
+              rows     = summarizeManifests([
+                  manifest({tokens: {total: 900}}),
+                  manifest({tokens: {total: 1100}, wallTimeMs: 90000}),
+                  manifest({pass: false, runOutcome: 'agent_error', tokens: {total: 4000}, turns: null, costUsd: null}),
+                  manifest({arm: 'arm-a-react-ag-grid-mcp', engine: 'ag-grid-community@36.2.0', skills: null}),
+                  manifest({model: null, requestedModel: 'opus'})
+              ]);
+
+        const armC = rows.find(row => row.arm === 'arm-c-neo-kb-neural-link' && row.model === 'claude-opus-5-5');
+
+        expect(armC).toMatchObject({runs: 3, passed: 2, successRate: 2 / 3, comparable: true});
+        expect(armC.tokens).toEqual({median: 1100, min: 900, max: 4000, n: 3});
+        expect(armC.turns).toEqual({median: 10, min: 10, max: 10, n: 2});
+        expect(armC.wallTimeMs.median).toBe(60000);
+        // a run whose transcript named no model never passes for a confirmed one
+        expect(rows.find(row => row.model === 'opus (requested)')).toMatchObject({runs: 1});
+        expect(rows.find(row => row.arm === 'arm-a-react-ag-grid-mcp')).toMatchObject({runs: 1, skills: null});
+
+        const markdown = renderMarkdown(rows);
+        expect(markdown).toContain('## grid-100k-multi-window');
+        expect(markdown).toContain('| arm-c-neo-kb-neural-link | claude-code | claude-opus-5-5 | 3 | 2 |');
+        expect(renderMarkdown(summarizeManifests([manifest({costUsd: null})]))).toContain('| n/a |');
     });
 });
