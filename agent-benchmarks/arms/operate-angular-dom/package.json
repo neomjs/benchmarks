@@ -1,0 +1,9 @@
+{
+    "name": "operate-angular-dom",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "devDependencies": {
+        "@playwright/mcp": "0.0.86"
+    }
+}

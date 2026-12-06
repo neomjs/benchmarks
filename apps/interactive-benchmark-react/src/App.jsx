@@ -5,6 +5,15 @@ import './App.css';
 
 let idCounter = 1;
 
+/**
+ * @summary The row positions Select, Swap and Remove act on while the page is opened with `?targets=fixed`, else null.
+ * Without the query they pick random rows, which the performance specs rely on.
+ * @type {{select: Number, swap: Number[], remove: Number}|null}
+ */
+const fixedTargets = new URLSearchParams(location.search).get('targets') === 'fixed'
+    ? {select: 2, swap: [1, 3], remove: 5}
+    : null;
+
 const buildData = (count) => {
     const data = [];
     for (let i = 0; i < count; i++) {
@@ -50,6 +59,13 @@ function App() {
     }, []);
 
     const select = useCallback(() => {
+        if (fixedTargets) {
+            const row = data[fixedTargets.select];
+            if (row) {
+                setSelected(row.id);
+            }
+            return;
+        }
         if (gridRef.current) {
             const visibleRows = gridRef.current.getVisibleRows();
             if (visibleRows.length > 0) {
@@ -62,6 +78,18 @@ function App() {
     }, [data]);
 
     const swap = useCallback(() => {
+        if (fixedTargets) {
+            const [index1, index2] = fixedTargets.swap;
+            setData(data => {
+                if (data.length <= index2) {
+                    return data;
+                }
+                const newData = [...data];
+                [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
+                return newData;
+            });
+            return;
+        }
         if (gridRef.current) {
             setData(data => {
                 const visibleRows = gridRef.current.getVisibleRows();
@@ -89,7 +117,7 @@ function App() {
         setData(data => {
             if (data.length > 0) {
                 const newData = [...data];
-                const index = Math.floor(Math.random() * data.length);
+                const index = fixedTargets ? fixedTargets.remove : Math.floor(Math.random() * data.length);
                 newData.splice(index, 1);
                 return newData;
             }

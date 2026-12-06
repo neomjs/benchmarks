@@ -2,6 +2,13 @@ import { Component, ViewChild, ElementRef, AfterViewInit, OnDestroy, ChangeDetec
 import { DataService, RowData } from './data.service';
 import { ColDef, GridApi, GridOptions, GridReadyEvent } from 'ag-grid-community';
 
+/**
+ * @summary The row positions Select, Swap and Remove act on while the page is opened with `?targets=fixed`, else null.
+ * Without the query they pick random rows, which the performance specs rely on.
+ */
+const fixedTargets: { select: number, swap: [number, number], remove: number } | null =
+  new URLSearchParams(location.search).get('targets') === 'fixed' ? { select: 2, swap: [1, 3], remove: 5 } : null;
+
 @Component({
   selector: 'app-root',
   templateUrl: './app.component.html',
@@ -59,6 +66,15 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     this.gridApi.setGridOption('rowData', updatedData);
   }
   select() {
+    if (fixedTargets) {
+      const node = this.gridApi?.getDisplayedRowAtIndex(fixedTargets.select);
+      if (node) {
+        node.setSelected(true);
+        this.selectedRow = node.data.id;
+        this.gridApi.ensureNodeVisible(node);
+      }
+      return;
+    }
     if (this.gridApi && this.rowData.length > 0) {
       const visibleNodes = this.gridApi.getRenderedNodes();
       if (visibleNodes.length > 0) {
@@ -70,6 +86,16 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     }
   }
   swap() {
+    if (fixedTargets) {
+      const [index1, index2] = fixedTargets.swap;
+      if (this.gridApi && this.rowData.length > index2) {
+        const newData = [...this.rowData];
+        [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
+        this.rowData = newData;
+        this.gridApi.setGridOption('rowData', this.rowData);
+      }
+      return;
+    }
     if (this.gridApi && this.rowData.length > 1) {
       const visibleNodes = this.gridApi.getRenderedNodes();
       if (visibleNodes.length > 1) {
@@ -91,7 +117,7 @@ export class AppComponent implements AfterViewInit, OnDestroy {
   }
   remove() {
     if (this.rowData.length > 0) {
-      const indexToRemove = Math.floor(Math.random() * this.rowData.length);
+      const indexToRemove = fixedTargets ? fixedTargets.remove : Math.floor(Math.random() * this.rowData.length);
       const newData = [...this.rowData];
       newData.splice(indexToRemove, 1);
       this.rowData = newData;

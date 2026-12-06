@@ -1,6 +1,16 @@
 import Base from '../../../node_modules/neo.mjs/src/controller/Component.mjs';
 
 /**
+ * @summary The row positions Select, Swap and Remove act on while the page is opened with `?targets=fixed`, else null.
+ * Without the query they pick random rows, which the performance specs rely on.
+ * The App worker's `location` is its script URL; `Neo.config.url` carries the page URL to it.
+ * @type {{select: Number, swap: Number[], remove: Number}|null}
+ */
+const fixedTargets = new URLSearchParams(Neo.config.url?.search).get('targets') === 'fixed'
+    ? {select: 2, swap: [1, 3], remove: 5}
+    : null;
+
+/**
  * @class Benchmarks.view.ViewportController
  * @extends Neo.controller.Component
  */
@@ -66,6 +76,13 @@ class ViewportController extends Base {
             records = store.items,
             len     = records.length;
 
+        if (fixedTargets) {
+            if (len > fixedTargets.remove) {
+                store.remove(records[fixedTargets.remove]);
+            }
+            return;
+        }
+
         if (len > 0) {
             let randomIndex = Math.floor(Math.random() * len);
             store.remove(records[randomIndex]);
@@ -113,6 +130,13 @@ class ViewportController extends Base {
             grid        = this.getReference('benchmark-grid'),
             mountedRows = grid.view?.mountedRows || grid.body.mountedRows;
 
+        if (fixedTargets) {
+            if (count > fixedTargets.select) {
+                grid.view.selectionModel.selectRow(grid.view.getRecordId(store.getAt(fixedTargets.select)));
+            }
+            return;
+        }
+
         if (count > 0) {
             let targetIndex = mountedRows[1] > mountedRows[0]
                     ? Math.min(count - 1, Math.floor(Math.random() * (mountedRows[1] - mountedRows[0])) + mountedRows[0])
@@ -131,6 +155,21 @@ class ViewportController extends Base {
             grid        = this.getReference('benchmark-grid'),
             mountedRows = grid.view?.mountedRows || grid.body.mountedRows,
             range       = mountedRows[1] - mountedRows[0];
+
+        if (fixedTargets) {
+            let [idx1, idx2] = fixedTargets.swap;
+
+            if (count > idx2) {
+                let record1 = store.getAt(idx1),
+                    record2 = store.getAt(idx2);
+
+                grid.bulkUpdateRecords([
+                    {id: record1.id, label: record2.label},
+                    {id: record2.id, label: record1.label}
+                ]);
+            }
+            return;
+        }
 
         if (count >= 2 && range >= 2) {
             let baseIndex = mountedRows[0];
