@@ -14,6 +14,26 @@ const fixedTargets = new URLSearchParams(location.search).get('targets') === 'fi
     ? {select: 2, swap: [1, 3], remove: 5}
     : null;
 
+/**
+ * @summary The ids of the toolbar operations run so far while the page is opened with `?targets=fixed`, in order. They are those of
+ * `TOOLBAR_OPERATIONS` in `agent-benchmarks/tasks/operate-interactive-benchmark/operations.mjs`, which this app cannot import.
+ * @type {String[]}
+ */
+const operations = [];
+
+/**
+ * @summary Records a toolbar operation while the page is opened with `?targets=fixed`: the ids so far, separated by a space,
+ * become the `data-operations` attribute of the body. Does nothing without the query.
+ * Each handler calls it before anything else and outside any state updater, which StrictMode runs twice, so a run counts once.
+ * @param {String} id
+ */
+const record = (id) => {
+    if (fixedTargets) {
+        operations.push(id);
+        document.body.setAttribute('data-operations', operations.join(' '));
+    }
+};
+
 const buildData = (count) => {
     const data = [];
     for (let i = 0; i < count; i++) {
@@ -34,21 +54,25 @@ function App() {
     const heavyCalcOutputRef = useRef(null);
 
     const create10k = useCallback(() => {
+        record('create');
         idCounter = 1;
         setData(buildData(10000));
     }, []);
 
     const create100k = useCallback(() => {
+        record('create100k');
         idCounter = 1;
         setData(buildData(100000));
     }, []);
 
     const create1M = useCallback(() => {
+        record('create1M');
         idCounter = 1;
         setData(buildData(1000000));
     }, []);
 
     const update = useCallback(() => {
+        record('update');
         setData(data => {
             const newData = [...data];
             for (let i = 0; i < newData.length; i += 10) {
@@ -59,6 +83,7 @@ function App() {
     }, []);
 
     const select = useCallback(() => {
+        record('select');
         if (fixedTargets) {
             const row = data[fixedTargets.select];
             if (row) {
@@ -78,6 +103,7 @@ function App() {
     }, [data]);
 
     const swap = useCallback(() => {
+        record('swap');
         if (fixedTargets) {
             const [index1, index2] = fixedTargets.swap;
             setData(data => {
@@ -114,6 +140,7 @@ function App() {
     }, []);
 
     const remove = useCallback(() => {
+        record('remove');
         setData(data => {
             if (data.length > 0) {
                 const newData = [...data];
@@ -126,11 +153,13 @@ function App() {
     }, []);
 
     const clear = useCallback(() => {
+        record('clear');
         setData([]);
         idCounter = 1;
     }, []);
 
     const runHeavy = useCallback(() => {
+        record('heavy');
         console.log('Heavy calculation started in Main Thread...');
         let result = 0;
         const iterations = 50000000;
@@ -149,6 +178,7 @@ function App() {
     }, []);
 
     const runHeavyTask = useCallback(() => {
+        record('heavyTask');
         console.log('Heavy calculation started in Task Worker...');
         const totalIterations = 50000000;
         const numSteps = 100;
@@ -185,6 +215,7 @@ function App() {
     }, []);
 
     const toggleFeed = useCallback(() => {
+        record('feed');
         if (feedInterval.current) {
             clearInterval(feedInterval.current);
             feedInterval.current = null;

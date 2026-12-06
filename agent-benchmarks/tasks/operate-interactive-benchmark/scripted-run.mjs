@@ -4,27 +4,32 @@
  * task, the checker and the runner's `--cmd` contract end to end without a model; it is not an arm.
  *
  * Usage:
- *     AGENT_BENCH_CDP_URL=http://127.0.0.1:<port> node scripted-run.mjs [--skip=<opId>]...
+ *     AGENT_BENCH_CDP_URL=http://127.0.0.1:<port> node scripted-run.mjs [--plan=<opId>,<opId>,...] [--skip=<opId>]...
  *
  * - `AGENT_BENCH_CDP_URL`: the DevTools endpoint of the browser that has the app open (`chromium.connectOverCDP`).
  *   The page stays open when the script ends, so the checker can read it afterwards.
- * - `--skip=<opId>`: leave out one operation (`create`, `swap`, `remove` or `select`), repeatable.
+ * - `--plan=<opId>,<opId>,...`: press exactly this sequence instead of the four operations of the task. An id may be any operation
+ *   of the toolbar (`TOOLBAR_OPERATIONS` in `operations.mjs`) and may repeat. It makes the run that breaks the rules of the task,
+ *   which the checker has to fail.
+ * - `--skip=<opId>`: leave out one operation (`create`, `swap`, `remove` or `select`), repeatable; it leaves out every press of it
+ *   in a `--plan` too.
  * - `AGENT_BENCH_PAGE_TIMEOUT_MS` (default 30000): how long to wait for the app page to show up.
  * - `AGENT_BENCH_EFFECT_TIMEOUT_MS` (default 30000): how long to wait for the effect of one click.
  *
  * Stdout is JSONL in the shape of a Claude Code stream: an `assistant` line first, then one `operation` line per
- * operation performed (`effect` says whether its effect showed up), then a `result` line. The script reports no tokens,
- * turns or cost. It exits 0 once it has clicked, whatever the checker will say; 1 when it could not operate the page;
- * 2 on bad usage.
+ * operation performed (`effect` says whether its effect showed up, `null` for an operation whose effect it does not
+ * wait for), then a `result` line. The script reports no tokens, turns or cost. It exits 0 once it has clicked, whatever
+ * the checker will say; 1 when it could not operate the page; 2 on bad usage.
  */
-import {chromium}           from '@playwright/test';
-import {readGridState}      from './checker.mjs';
-import {OPERATIONS, STACKS} from './operations.mjs';
+import {chromium}                               from '@playwright/test';
+import {readGridState}                          from './checker.mjs';
+import {OPERATIONS, STACKS, TOOLBAR_OPERATIONS} from './operations.mjs';
 
 const MODEL = 'scripted-operator';
 
 /**
- * @summary What shows up in the page once an operation took effect. `before` is the state read just before the click.
+ * @summary What shows up in the page once an operation took effect, for the four operations of the task. `before` is the state read
+ * just before the click. The operator presses any other operation of a `--plan` and waits for nothing.
  * @type {Readonly<Object<String, function(Object, Object): Boolean>>}
  */
 const EFFECTS = Object.freeze({
@@ -103,15 +108,20 @@ async function waitForEffect(page, stack, id, before, timeout) {
  * @returns {Promise<void>}
  */
 async function main() {
-    const skip    = new Set(process.argv.slice(2).filter(arg => arg.startsWith('--skip=')).map(arg => arg.slice('--skip='.length))),
-          unknown = [...skip].filter(id => !OPERATIONS.some(op => op.id === id)),
-          cdpUrl  = process.env.AGENT_BENCH_CDP_URL;
+    const args      = process.argv.slice(2),
+          skip      = new Set(args.filter(arg => arg.startsWith('--skip=')).map(arg => arg.slice('--skip='.length))),
+          plan      = args.find(arg => arg.startsWith('--plan='))?.slice('--plan='.length).split(',') ?? OPERATIONS.map(op => op.id),
+          unknown   = [...skip].filter(id => !OPERATIONS.some(op => op.id === id)),
+          unplanned = plan.filter(id => !TOOLBAR_OPERATIONS.some(op => op.id === id)),
+          cdpUrl    = process.env.AGENT_BENCH_CDP_URL,
+          problems  = [
+              unknown.length > 0   && `Unknown operation to skip: ${unknown.join(', ')}. Expected one of: ${OPERATIONS.map(op => op.id).join(', ')}`,
+              unplanned.length > 0 && `Unknown operation in --plan: ${unplanned.join(', ')}. Expected ids of: ${TOOLBAR_OPERATIONS.map(op => op.id).join(', ')}`,
+              !cdpUrl              && 'AGENT_BENCH_CDP_URL is required: the DevTools endpoint of the browser that has the app open'
+          ].filter(Boolean);
 
-    if (unknown.length > 0 || !cdpUrl) {
-        console.error(unknown.length > 0
-            ? `Unknown operation to skip: ${unknown.join(', ')}. Expected one of: ${OPERATIONS.map(op => op.id).join(', ')}`
-            : 'AGENT_BENCH_CDP_URL is required: the DevTools endpoint of the browser that has the app open'
-        );
+    if (problems.length > 0) {
+        console.error(problems.join('\n'));
         process.exitCode = 2;
         return;
     }
@@ -125,7 +135,7 @@ async function main() {
         browser = await chromium.connectOverCDP(cdpUrl);
 
         const {page, stack} = await findAppPage(browser, pageTimeout),
-              planned       = OPERATIONS.filter(op => !skip.has(op.id));
+              planned       = plan.filter(id => !skip.has(id)).map(id => TOOLBAR_OPERATIONS.find(op => op.id === id));
 
         emit({
             type   : 'assistant',
@@ -143,12 +153,16 @@ async function main() {
 
             await page.getByRole('button', {name: button, exact: true}).click();
 
-            // an operation on an empty grid has no effect to wait for
-            const effect = id === 'create' || before.dataRows > 5
-                ? await waitForEffect(page, stack, id, before, effectTimeout)
-                : false;
+            let effect = null;
 
-            if (!effect) {
+            if (EFFECTS[id]) {
+                // an operation on an empty grid has no effect to wait for
+                effect = id === 'create' || before.dataRows > 5
+                    ? await waitForEffect(page, stack, id, before, effectTimeout)
+                    : false;
+            }
+
+            if (effect === false) {
                 console.error(`No effect observed for "${button}"`);
             }
 

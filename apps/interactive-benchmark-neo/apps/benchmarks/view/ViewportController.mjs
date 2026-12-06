@@ -11,6 +11,13 @@ const fixedTargets = new URLSearchParams(Neo.config.url?.search).get('targets') 
     : null;
 
 /**
+ * @summary The id each Create button records, by the number of rows it creates. The ids are those of `TOOLBAR_OPERATIONS` in
+ * `agent-benchmarks/tasks/operate-interactive-benchmark/operations.mjs`, which this app cannot import.
+ * @type {Object<Number, String>}
+ */
+const createIds = {10000: 'create', 100000: 'create100k', 1000000: 'create1M'};
+
+/**
  * @class Benchmarks.view.ViewportController
  * @extends Neo.controller.Component
  */
@@ -28,6 +35,11 @@ class ViewportController extends Base {
      * @private
      */
     #counter = 0
+    /**
+     * @member {String[]} #operations=[]
+     * @private
+     */
+    #operations = []
     /**
      * @member {Number|null} realtimeFeedInterval=null
      * @private
@@ -48,6 +60,8 @@ class ViewportController extends Base {
     }
 
     clearRows() {
+        this.recordOperation('clear');
+
         let store = this.getStore('benchmarkGridStore');
         store.clear();
         this.#counter = 0;
@@ -64,6 +78,8 @@ class ViewportController extends Base {
             i      = 0,
             store  = this.getStore('benchmarkGridStore');
 
+        this.recordOperation(createIds[amount]);
+
         for (; i < amount; i++) {
             this.#counter++;
             rows.push({id: this.#counter, label: 'row ' + this.#counter});
@@ -71,7 +87,22 @@ class ViewportController extends Base {
         store.add(rows);
     }
 
+    /**
+     * @summary Records a toolbar operation while the page is opened with `?targets=fixed`: the ids so far, separated by a space,
+     * become the `data-operations` attribute of the viewport. Does nothing without the query.
+     * Each handler calls it before anything else, so a run counts however the handler was called.
+     * @param {String} id
+     */
+    recordOperation(id) {
+        if (fixedTargets) {
+            this.#operations.push(id);
+            this.component.changeVdomRootKey('data-operations', this.#operations.join(' '));
+        }
+    }
+
     removeRow() {
+        this.recordOperation('remove');
+
         let store   = this.getStore('benchmarkGridStore'),
             records = store.items,
             len     = records.length;
@@ -90,6 +121,8 @@ class ViewportController extends Base {
     }
 
     runHeavyCalculation() {
+        this.recordOperation('heavy');
+
         console.log('Heavy calculation started in App Worker...');
         let result = 0;
         const iterations = 50000000;
@@ -106,6 +139,8 @@ class ViewportController extends Base {
     }
 
     async runHeavyCalculationInTaskWorker() {
+        this.recordOperation('heavyTask');
+
         console.log('Heavy calculation started in Task Worker...');
         const totalIterations = 50000000;
         const numSteps = 100;
@@ -125,6 +160,8 @@ class ViewportController extends Base {
      * @summary Selects a mounted row (or row 0 fallback) through the View-owned selection model.
      */
     selectRow() {
+        this.recordOperation('select');
+
         let store       = this.getStore('benchmarkGridStore'),
             {count}     = store,
             grid        = this.getReference('benchmark-grid'),
@@ -150,6 +187,8 @@ class ViewportController extends Base {
     }
 
     swapRows() {
+        this.recordOperation('swap');
+
         let store       = this.getStore('benchmarkGridStore'),
             {count}     = store,
             grid        = this.getReference('benchmark-grid'),
@@ -194,6 +233,8 @@ class ViewportController extends Base {
     }
 
     toggleRealtimeFeed() {
+        this.recordOperation('feed');
+
         if (this.realtimeFeedInterval) {
             clearInterval(this.realtimeFeedInterval);
             this.realtimeFeedInterval = null;
@@ -227,6 +268,8 @@ class ViewportController extends Base {
     }
 
     updateRows() {
+        this.recordOperation('update');
+
         let store          = this.getStore('benchmarkGridStore'),
             records        = store.items,
             updatedRecords = [],

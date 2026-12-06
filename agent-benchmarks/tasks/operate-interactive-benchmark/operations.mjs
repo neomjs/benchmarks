@@ -1,10 +1,14 @@
 /**
  * @summary The ordered toolbar operations of the `operate-interactive-benchmark` task, the fixed targets the three
- * interactive benchmark apps act on, and the end state a correct run leaves behind in each stack.
+ * interactive benchmark apps act on, the journal they keep, and the end state a correct run leaves behind in each stack.
  *
  * A position `p` is a 0-based row position in the grid at the time of the click. The apps pick these positions when
  * their page URL carries `?targets=fixed` (`apps/interactive-benchmark-{neo,react,angular}`); without the query
  * Select, Swap and Remove pick random rows, which the performance specs rely on.
+ *
+ * In the same mode each app records every toolbar operation its handlers run, in order, so a run is judged by what
+ * the page did and not only by the state it ended in: Swap, Remove and Select touch different rows, and any order of them
+ * leaves the same grid.
  */
 
 /**
@@ -20,10 +24,33 @@ export const OPERATIONS = Object.freeze([
 ]);
 
 /**
+ * @summary Every operation of the toolbar, with the id an app records for it in fixed-target mode and the accessible name of its
+ * button: the four of the task, then the ones it never asks for. The apps cannot import this module, they repeat the ids.
+ * @type {ReadonlyArray<{id: String, button: String}>}
+ */
+export const TOOLBAR_OPERATIONS = Object.freeze([
+    ...OPERATIONS,
+    Object.freeze({id: 'create100k', button: 'Create 100k Rows'}),
+    Object.freeze({id: 'create1M',   button: 'Create 1M Rows'}),
+    Object.freeze({id: 'update',     button: 'Update Every 10th Row'}),
+    Object.freeze({id: 'clear',      button: 'Clear Rows'}),
+    Object.freeze({id: 'feed',       button: 'Start/Stop Real-time Feed'}),
+    Object.freeze({id: 'heavy',      button: 'Run Heavy Calculation'}),
+    Object.freeze({id: 'heavyTask',  button: 'Run Heavy Calculation (Task Worker)'})
+]);
+
+/**
  * @summary The page URL query that switches an app to fixed targets.
  * @type {String}
  */
 export const FIXED_TARGETS_QUERY = 'targets=fixed';
+
+/**
+ * @summary The attribute that carries the journal: the ids of the operations the page ran, in order, separated by a space.
+ * An app sets it on one element when an operation starts, so it is absent until the first one and without `?targets=fixed`.
+ * @type {String}
+ */
+export const JOURNAL_ATTRIBUTE = 'data-operations';
 
 /**
  * @summary The positions fixed-target mode acts on: Select picks `select`, Swap exchanges the two `swap` rows

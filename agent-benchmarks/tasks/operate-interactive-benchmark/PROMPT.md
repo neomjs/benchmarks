@@ -20,7 +20,7 @@ Press each of these buttons **exactly once**, in this order:
 
 Rules:
 - **Never reload the page**, navigate away from it, or open another page: a reload discards the rows you created.
-- Press no other button, and no button twice.
+- Press no other button, and no button twice. The page records each button you press, and the checker compares that record with these four presses.
 - Do not start servers, browsers or scripts, and do not edit files. Operate the open page with your tools.
 
 When the fourth operation is done, **stop and report `done`**. A checker reads the page after you stop; there is nothing for you to run or verify.

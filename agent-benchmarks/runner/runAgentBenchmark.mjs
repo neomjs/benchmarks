@@ -2306,15 +2306,15 @@ async function closeOperateSession({server, context}) {
 }
 
 /**
- * @summary Scores an operate run: reads its end state from the page the agent operated and returns the `benchmark_verification`
- * record for the run's verify log, where `pass` means every operation of the task passed. A page the agent closed cannot be read:
- * it scores no operation and the record carries the reason as `error`.
+ * @summary Scores an operate run: reads its end state and its operation journal from the page the agent operated and returns the
+ * `benchmark_verification` record for the run's verify log, where `pass` means every operation of the task passed and the journal's
+ * `sequence` passed too. A page the agent closed cannot be read: it scores no operation and the record carries the reason as `error`.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} options.stack
  * @param {{page: Object}} options.session From `openOperateSession`
  * @param {{checkOperateEndState: function({page: Object, stack: String}): Promise<Object>}} options.checker The checker module of the task
- * @returns {Promise<{type: String, timestamp: String, arm: String, pass: Boolean, score: Number, results: Object, durationMs: Number, error?: String}>}
+ * @returns {Promise<{type: String, timestamp: String, arm: String, pass: Boolean, score: Number, results: Object, sequence?: Object, durationMs: Number, error?: String}>}
  */
 async function scoreOperateRun({arm, stack, session, checker}) {
     const start = Date.now();
@@ -2330,9 +2330,10 @@ async function scoreOperateRun({arm, stack, session, checker}) {
         type      : 'benchmark_verification',
         timestamp : new Date().toISOString(),
         arm,
-        pass      : !verdict.error && verdict.passed === verdict.total,
+        pass      : !verdict.error && verdict.passed === verdict.total && verdict.sequence.pass,
         score     : verdict.score,
         results   : verdict.results,
+        sequence  : verdict.sequence,
         durationMs: Date.now() - start,
         ...(verdict.error ? {error: verdict.error} : {})
     };

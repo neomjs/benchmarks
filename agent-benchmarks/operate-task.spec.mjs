@@ -15,11 +15,11 @@ import {
 } from './runner/runAgentBenchmark.mjs';
 import {APPS, launchBrowser, openAppPage, prepareApp, stageApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
 import {checkOperateEndState, readGridState}                                            from './tasks/operate-interactive-benchmark/checker.mjs';
-import {FIXED_TARGETS_QUERY, OPERATIONS, STACKS}                                        from './tasks/operate-interactive-benchmark/operations.mjs';
+import {FIXED_TARGETS_QUERY, JOURNAL_ATTRIBUTE, OPERATIONS, STACKS}                     from './tasks/operate-interactive-benchmark/operations.mjs';
 
 /**
- * The `operate-interactive-benchmark` task: the three interactive benchmark apps, their fixed-target mode, the checker,
- * the scripted (no-model) operator, and the runner that serves, opens and scores the apps of the four operate arms.
+ * The `operate-interactive-benchmark` task: the three interactive benchmark apps, their fixed-target mode and operation journal,
+ * the checker, the scripted (no-model) operator, and the runner that serves, opens and scores the apps of the four operate arms.
  * Per stack the first part serves the app, opens it in a headless Chromium with a DevTools port and lets `scripted-run.mjs`
  * operate it over CDP, the way an arm's tools reach a page. The second part has the runner do all of that per run, from a staged
  * copy of the app, for each operate arm.
@@ -34,7 +34,20 @@ const execFileAsync = promisify(execFile),
       ROOT_DIR      = path.resolve(import.meta.dirname, '..'),
       RUNNER        = path.join(ROOT_DIR, 'agent-benchmarks/runner/runAgentBenchmark.mjs'),
       SCRIPTED_RUN  = path.join(ROOT_DIR, 'agent-benchmarks/tasks/operate-interactive-benchmark/scripted-run.mjs'),
-      OPERATE_ARMS  = ARMS.filter(arm => ARM_DECLARATIONS[arm].task === OPERATE_TASK);
+      OPERATE_ARMS  = ARMS.filter(arm => ARM_DECLARATIONS[arm].task === OPERATE_TASK),
+      OPERATION_IDS = OPERATIONS.map(({id}) => id);
+
+/**
+ * @summary Presses that break the rules of the task and still leave the end state of a correct run: every per-operation result
+ * passes, only the journal tells them from the real thing. Three Swaps swap once, Remove, Swap and Select touch different rows,
+ * and Create 10k Rows after Clear Rows builds the rows a fresh page has. `reason` is the one the sequence verdict names.
+ * @type {ReadonlyArray<{reason: String, plan: String[]}>}
+ */
+const BROKEN_PLANS = [
+    {reason: 'order',           plan: ['create', 'remove', 'swap', 'select']},
+    {reason: 'repeated',        plan: ['create', 'swap', 'swap', 'swap', 'remove', 'select']},
+    {reason: 'other-operation', plan: ['clear', 'create', 'swap', 'remove', 'select']}
+];
 
 /**
  * @summary Runs the scripted operator against the browser at `cdpUrl`.
@@ -111,7 +124,7 @@ for (const stack of Object.keys(APPS)) {
             expect(targets.map(target => target.url)).toEqual([page.url()]);
         });
 
-        test('the scripted operator performs the four operations in order and the checker scores 4/4', async () => {
+        test('the scripted operator performs the four operations in order, the checker scores 4/4 and the page journals exactly those four', async () => {
             test.setTimeout(120000);
 
             const page = await openApp(),
@@ -128,8 +141,28 @@ for (const stack of Object.keys(APPS)) {
             const verdict = await checkOperateEndState({page, stack});
 
             expect(verdict, JSON.stringify(verdict.results)).toMatchObject({passed: 4, total: 4, score: 1});
+            expect(verdict.sequence).toEqual({pass: true, expected: OPERATION_IDS, observed: OPERATION_IDS, reason: null});
+            expect(await page.locator(`[${JOURNAL_ATTRIBUTE}]`).getAttribute(JOURNAL_ATTRIBUTE), 'the journal on the page').toBe(OPERATION_IDS.join(' '));
             expect(pageErrors).toEqual([]);
         });
+
+        for (const {reason, plan} of BROKEN_PLANS) {
+            test(`--plan=${plan}: every end-state check passes and the sequence fails as ${reason}`, async () => {
+                test.setTimeout(120000);
+
+                const page = await openApp(),
+                      {code, events, stderr} = await runScriptedOperator(cdpUrl, [`--plan=${plan}`]);
+
+                expect(code, stderr).toBe(0);
+                expect(events.filter(event => event.type === 'operation').map(event => event.id)).toEqual(plan);
+
+                const verdict = await checkOperateEndState({page, stack});
+
+                expect(verdict, JSON.stringify(verdict.results)).toMatchObject({passed: 4, total: 4, score: 1});
+                expect(verdict.sequence).toEqual({pass: false, expected: OPERATION_IDS, observed: plan, reason});
+                expect(pageErrors).toEqual([]);
+            });
+        }
 
         for (const {id} of OPERATIONS) {
             test(`--skip=${id} on a fresh page: the checker fails ${id}${id === 'create' ? ' and everything after it' : ' and only it'}`, async () => {
@@ -143,12 +176,30 @@ for (const stack of Object.keys(APPS)) {
                     OPERATIONS.map(op => op.id).filter(opId => opId !== id)
                 );
 
-                const {results, passed} = await checkOperateEndState({page, stack});
+                const {results, passed, sequence} = await checkOperateEndState({page, stack});
 
                 expect(results[id].pass, JSON.stringify(results[id])).toBe(false);
                 expect(passed, JSON.stringify(results)).toBe(id === 'create' ? 0 : 3);
+                expect(sequence, 'a skipped operation is never journaled').toMatchObject({pass: false, reason: 'missing'});
             });
         }
+
+        test('without ?targets=fixed the page records no journal, and the checker says so', async () => {
+            test.setTimeout(120000);
+
+            const page = await openApp({fixed: false});
+
+            await page.getByRole('button', {name: OPERATIONS[0].button, exact: true}).click();
+            await expect.poll(async () => (await readGridState(page, stack)).dataRows, {timeout: 30000}).toBe(10000);
+
+            for (const {button} of OPERATIONS.slice(1)) {
+                await page.getByRole('button', {name: button, exact: true}).click();
+            }
+
+            await expect(page.locator(`[${JOURNAL_ATTRIBUTE}]`)).toHaveCount(0);
+            expect((await checkOperateEndState({page, stack})).sequence).toEqual({pass: false, expected: OPERATION_IDS, observed: null, reason: 'journal-missing'});
+            expect(pageErrors).toEqual([]);
+        });
 
         test('without ?targets=fixed the app keeps its random behaviour: Select picks rows of the rendered window', async () => {
             test.setTimeout(120000);
@@ -249,6 +300,7 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
                 expect(manifest.timeToGreenMs, `run ${run}`).toBeGreaterThanOrEqual(0);
                 expect(verdicts, `run ${run}`).toHaveLength(1);
                 expect(verdicts[0], `run ${run}`).toMatchObject({type: 'benchmark_verification', arm, pass: true, score: 1});
+                expect(verdicts[0].sequence, `run ${run}`).toEqual({pass: true, expected: OPERATION_IDS, observed: OPERATION_IDS, reason: null});
                 expect(Object.entries(verdicts[0].results).map(([id, result]) => [id, result.pass]), `run ${run}`).toEqual(
                     OPERATIONS.map(({id}) => [id, true])
                 );
@@ -260,12 +312,40 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
 
             expect(manifest).toMatchObject({task: OPERATE_TASK, arm, pass: false, runOutcome: 'task_failed', timeToGreenMs: null});
             expect(verdicts).toHaveLength(1);
-            expect(verdicts[0]).toMatchObject({pass: false, score: 0.75});
+            expect(verdicts[0]).toMatchObject({pass: false, score: 0.75, sequence: {pass: false, reason: 'missing'}});
             expect(Object.fromEntries(Object.entries(verdicts[0].results).map(([id, result]) => [id, result.pass]))).toEqual(
                 {create: true, swap: false, remove: true, select: true}
             );
         });
     }
+
+    test('an agent that presses the four buttons in the wrong order passes every end-state check and still fails the run', async () => {
+        test.setTimeout(300000);
+
+        const arm    = 'operate-react-dom',
+              outDir = path.join(tempRoot, 'wrong-order');
+
+        await prepareApp(ARM_DECLARATIONS[arm].stack, {rootDir: ROOT_DIR});
+        await runOperateArm({arm, outDir, runs: 1, operatorArgs: ['--plan=create,remove,swap,select']});
+
+        const {manifest, verdicts} = await readRun(outDir, arm, 1);
+
+        expect(verdicts).toHaveLength(1);
+        expect(verdicts[0]).toMatchObject({
+            pass    : false,
+            score   : 1,
+            sequence: {pass: false, expected: OPERATION_IDS, observed: ['create', 'remove', 'swap', 'select'], reason: 'order'}
+        });
+        expect(Object.values(verdicts[0].results).map(result => result.pass)).toEqual([true, true, true, true]);
+        expect(manifest).toMatchObject({
+            task         : OPERATE_TASK,
+            arm,
+            pass         : false,
+            runOutcome   : 'task_failed',
+            timeToGreenMs: null,
+            exit         : {code: 0, signal: null, timedOut: false}
+        });
+    });
 
     test('an agent that exits 23 after a correct run has failed the task: its page passes, the run does not, and the exit is recorded', async () => {
         test.setTimeout(300000);
