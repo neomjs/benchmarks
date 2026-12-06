@@ -21,7 +21,7 @@ class BenchmarkSystemReporter {
     };
 
     // Write detailed system info to file for benchmark results
-    fs.writeJsonSync('benchmark-system-info.json', fullSystemInfo, { spaces: 2 });
+    fs.writeJsonSync(process.env.NEO_BENCHMARK_SYSTEM_INFO_FILE || 'benchmark-system-info.json', fullSystemInfo, { spaces: 2 });
 
     // Enhanced console output for benchmarks
     console.log('\n' + '='.repeat(50));

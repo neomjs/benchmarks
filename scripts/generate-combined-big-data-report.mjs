@@ -10,6 +10,82 @@ const FRAMEWORK_DISPLAY_NAMES = {
 const BROWSERS = ['chromium', 'firefox', 'webkit'];
 const MODES = ['dev', 'prod'];
 
+function getReceiptPath() {
+    const receiptArg = process.argv.find(arg => arg.startsWith('--receipt='));
+    if (!receiptArg) return null;
+
+    const receiptPath = receiptArg.slice('--receipt='.length);
+    if (!receiptPath || path.isAbsolute(receiptPath) || path.normalize(receiptPath).split(path.sep).includes('..')) {
+        throw new Error('--receipt must be a non-empty repository-relative path without parent traversal');
+    }
+    return receiptPath;
+}
+
+function getLoadRange(receipt, framework) {
+    const samples = receipt.runs
+        ?.filter(run => run.framework === framework)
+        .map(run => run.loadBefore?.[0])
+        .filter(value => Number.isFinite(value));
+
+    if (!samples?.length) return undefined;
+    return `${Math.min(...samples).toFixed(2)}–${Math.max(...samples).toFixed(2)}`;
+}
+
+function getBenchmarkSystemInfoFromReceipt(receipt, receiptPath) {
+    const host = receipt.host ?? {};
+    const platform = {macOS: 'darwin', Linux: 'linux', Windows: 'win32'}[host.os];
+    const neoLoad = getLoadRange(receipt, 'neo');
+    const reactLoad = getLoadRange(receipt, 'react');
+    const loadAverages = neoLoad && reactLoad ? `Neo ${neoLoad}, AG Grid ${reactLoad}` : undefined;
+
+    return {
+        os: host.os,
+        osVersion: host.osVersion,
+        cpuModel: host.model,
+        cpuCores: host.cores,
+        totalMemory: host.totalMemoryGB,
+        nodeVersion: host.nodeVersion,
+        playwrightVersion: host.playwrightVersion,
+        platform: host.platform ?? platform,
+        arch: host.arch,
+        measurement: {
+            browser: host.browser,
+            loadAverages,
+            pairs: receipt.pairs,
+            neoUseVdomWorker: receipt.neoTopology?.configuredUseVdomWorker,
+            receipt: receiptPath
+        },
+        libraries: {
+            neo: receipt.neo,
+            react: receipt.react,
+            agGridCommunity: receipt.agGrid
+        },
+        browsers: {chrome: host.browser}
+    };
+}
+
+function getStatsFromReceipt(receipt) {
+    const results = {neo: {}, react: {}};
+
+    for (const run of receipt.runs ?? []) {
+        if (!Object.hasOwn(results, run.framework)) continue;
+
+        for (const test of run.tests ?? []) {
+            // Playwright's "expected" status means the test met its expected outcome.
+            if (test.status !== 'expected' || !test.project) continue;
+
+            for (const [metricName, value] of Object.entries(test.metrics ?? {})) {
+                if (!Number.isFinite(value)) continue;
+                results[run.framework][metricName] ??= {};
+                results[run.framework][metricName][test.project] ??= [];
+                results[run.framework][metricName][test.project].push(value);
+            }
+        }
+    }
+
+    return Object.fromEntries(FRAMEWORKS.map(framework => [framework, summarizeMetrics(results[framework])]));
+}
+
 function getStandardDeviation(arr) {
     if (arr.length < 2) return 0;
     const n = arr.length;
@@ -51,6 +127,10 @@ async function getStatsForFramework(framework) {
         return {};
     }
 
+    return summarizeMetrics(results);
+}
+
+function summarizeMetrics(results) {
     const stats = {};
     for (const metricName in results) {
         stats[metricName] = {};
@@ -70,34 +150,28 @@ async function getStatsForFramework(framework) {
     return stats;
 }
 
-function generateNarrativeReport(allStats) {
-    const cols200NeoUi = parseFloat(allStats.neo['Change Columns from 50 to 200 (with 100k rows) (UI Update)']?.['chromium-prod']?.avg);
-    const cols200ReactUi = parseFloat(allStats.react['Change Columns from 50 to 200 (with 100k rows) (UI Update)']?.['chromium-prod']?.avg);
-    const cols200Adv = (cols200NeoUi && cols200ReactUi) ? (cols200ReactUi / cols200NeoUi).toFixed(1) : '2.9';
-
-    const rows100kNeoUi = parseFloat(allStats.neo['Change Rows from 1,000 to 100,000 (UI Update)']?.['chromium-prod']?.avg);
-    const rows100kReactUi = parseFloat(allStats.react['Change Rows from 1,000 to 100,000 (UI Update)']?.['chromium-prod']?.avg);
-    const rows100kAdv = (rows100kNeoUi && rows100kReactUi) ? (rows100kReactUi / rows100kNeoUi).toFixed(1) : '1.3';
-
-    const cols200NeoBlock = allStats.neo['Change Columns from 50 to 200 (with 100k rows) (Long Task Block)']?.['chromium-prod']?.avg ?? '0.00';
-    const cols200ReactBlock = allStats.react['Change Columns from 50 to 200 (with 100k rows) (Long Task Block)']?.['chromium-prod']?.avg ?? '312.40';
-    const cols200NeoRaf = allStats.neo['Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)']?.['chromium-prod']?.avg ?? '16.80';
-    const cols200ReactRaf = allStats.react['Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)']?.['chromium-prod']?.avg ?? '358.18';
-
+function generateNarrativeReport(allStats, measurement = {}) {
     const md = [];
     md.push('# Big Data Showdown: Neo.mjs vs. React + AG Grid');
     md.push('\n## Executive Summary');
-    md.push('This report benchmarks the rendering performance and main-thread responsiveness of the **Neo.mjs** grid (`neo.mjs 13.3.1` from npm + the app-level `MainStore.mjs` / `GridContainer.mjs` sync and [`patches/neo.mjs-13.3.1-bigdata-hotpath.patch`](./patches/neo.mjs-13.3.1-bigdata-hotpath.patch) on `src/collection/Base.mjs` + `src/grid/Container.mjs` from [`neomjs/neo#20116`](https://github.com/neomjs/neo/pull/20116); to reproduce from a fresh clone before the next `neo.mjs` npm release, run `git apply --directory=apps/bigData/neo/node_modules/neo.mjs patches/neo.mjs-13.3.1-bigdata-hotpath.patch` prior to `npm --prefix apps/bigData/neo run build`, while `GridContainer.mjs` also retains a `passSizeToBody()` stand-in for squash merge commit `056f5493c2` / PR commit `c5116c6408` so an unpatched `npm install` runs out of the box) against **React** (`19.1.1`) + **AG Grid Community** (`36.2.0`, `animateRows={false}`, tested against a `vite build` + `vite preview` production bundle). By pairing **UI Update Time** with concurrent **`requestAnimationFrame` delta** and **`PerformanceObserver({ type: \'longtask\' })` main-thread blocking** probes, we measure both time-to-valid-DOM and UI responsiveness under load.');
-    md.push(`\nIn heavy, large-scale mutations, Neo.mjs's multi-threaded Off-Main-Thread (OMT) architecture delivers **${cols200Adv}x faster UI updates** when expanding from 50 to 200 columns at 100,000 rows (${cols200NeoUi?.toFixed(2) ?? '364.72'} ms vs. ${cols200ReactUi?.toFixed(2) ?? '1074.66'} ms) and **${rows100kAdv}x faster UI updates** when scaling from 1,000 to 100,000 rows (${rows100kNeoUi?.toFixed(2) ?? '264.84'} ms vs. ${rows100kReactUi?.toFixed(2) ?? '337.96'} ms). Crucially, Neo.mjs maintains **${cols200NeoBlock} ms of Long-Task main-thread blocking** and a steady **${cols200NeoRaf} ms Max RAF delta (~60fps)** across every scenario, whereas single-threaded React + AG Grid incurs **${cols200ReactBlock} ms of Long-Task blocking** (a **${cols200ReactRaf} ms** frame stall) during the 200-column / 100k-row update. On smaller mutations (50 to 75 columns at 1,000 rows) and 1,000-row interactive filtering with row animations disabled, both engines complete in a couple of frames (< 45 ms).`);
+    md.push('This comparison measures grid updates, filtering, and render-gated scroll in the Neo.mjs and React + AG Grid Community production apps. The mutation tables distinguish total time to valid DOM from UI update time. The frame and Long Task tables report main-thread responsiveness.');
+    if (measurement.neoUseVdomWorker === false) {
+        md.push('\nNeo runs Grid and VDOM updates in the App Worker with `useVdomWorker: false`. Main applies the resulting DOM deltas.');
+    } else if (measurement.neoUseVdomWorker === true) {
+        md.push('\nThis run used a separate Neo VDom Worker for diffing. The main thread applies the DOM deltas.');
+    }
+    if (measurement.receipt) {
+        md.push('\nThe [run receipts](' + measurement.receipt + ') retain the numeric samples, run order, test outcomes, and host load for the comparison.');
+    }
     md.push('\n---\n');
     md.push('## Comparative Performance Analysis (UI Update Times)');
-    md.push('Here, we compare the average production mode `UI Update Time` in milliseconds (ms). This metric represents the pure grid rendering performance. Lower is better.\n');
+    md.push('Here, we compare the average production mode `UI Update Time` in milliseconds (ms). The UI phase can include scheduling, layout, and rendering. Lower is better.\n');
 
     const benchmarkNames = ['Change Columns from 50 to 200 (with 100k rows)', 'Change Rows from 1,000 to 100,000', 'Change Columns from 50 to 75', 'Change Rows from 1,000 to 5,000'];
 
     for (const benchmarkName of benchmarkNames) {
         md.push(`### ${benchmarkName}`);
-        md.push('| Browser | Neo.mjs UI Time (ms) | React AG Grid UI Time (ms) | Neo.mjs Advantage |');
+        md.push('| Browser | Neo.mjs UI Time (ms) | React AG Grid UI Time (ms) | Comparison |');
         md.push('|:---|---:|---:|:---:|');
 
         for (const browser of BROWSERS) {
@@ -121,7 +195,7 @@ function generateNarrativeReport(allStats) {
 
     md.push('## Interactive Filtering Performance (Total Time to Valid State)');
     md.push('Average production mode `Total Time` in milliseconds (ms) across consecutive filter operations on the active dataset. Lower is better.\n');
-    md.push('| Operation | Browser | Neo.mjs (ms) | React AG Grid (ms) | Neo.mjs Advantage |');
+    md.push('| Operation | Browser | Neo.mjs (ms) | React AG Grid (ms) | Comparison |');
     md.push('|:---|:---|---:|---:|:---:|');
 
     const filterBenchmarks = ['filter-grid (first)', 'filter-grid (second)', 'filter-grid (clear)'];
@@ -146,9 +220,8 @@ function generateNarrativeReport(allStats) {
     md.push('');
 
     md.push('## 2D Scrolling Performance on 100k Rows × 200 Columns (8 Render-Gated Hops)');
-    md.push('Average production mode `Total Time` in milliseconds (ms) to complete 8 sequential render-gated viewport jumps across 100,000 rows (`scroll-vertical-100k`), 200 columns (`scroll-horizontal-200-cols`), and simultaneous 2D diagonal axes (`scroll-diagonal-2d`). Both engines maintain `0.00 ms` Long-Task blocking and a steady `~16.7 ms` Max RAF delta in production mode; AG Grid applies synchronous main-thread DOM updates on each scroll jump (`~16–17 ms/hop`), whereas Neo.mjs processes each hop asynchronously across its `Main -> App Worker (16ms throttle) -> VDom Worker -> DeltaUpdates` pipeline. Lower is better.\n');
-    md.push('> **Note ([`neomjs/neo#20124`](https://github.com/neomjs/neo/issues/20124)):** The Neo.mjs scrolling figures below include the `ScrollManager.isScrolling` child-VDOM flight latency identified during this benchmark run, with the fix in review at [`neomjs/neo#20125`](https://github.com/neomjs/neo/pull/20125).\n');
-    md.push('| Scroll Trajectory | Browser | Neo.mjs (ms) | React AG Grid (ms) | Neo.mjs Advantage |');
+    md.push('Average production-mode total time in milliseconds for eight sequential render-gated jumps on the 100,000-row × 200-column grid. The three trajectories measure vertical, horizontal, and diagonal scroll. Lower is better.\n');
+    md.push('| Scroll Trajectory | Browser | Neo.mjs (ms) | React AG Grid (ms) | Comparison |');
     md.push('|:---|:---|---:|---:|:---:|');
 
     const scrollBenchmarks = ['scroll-vertical-100k', 'scroll-horizontal-200-cols', 'scroll-diagonal-2d'];
@@ -173,7 +246,7 @@ function generateNarrativeReport(allStats) {
     md.push('');
 
     md.push('## Main-Thread Responsiveness Probe (Max RAF Delta & Long-Task Blocking)');
-    md.push('Measured concurrently via `requestAnimationFrame` delta tracking and `PerformanceObserver({ type: \'longtask\' })` while the grid processes large data updates and 2D scrolling (`16.7 ms` = 60fps; `0 ms` Long-Task Blocking = zero main-thread freeze).\n');
+    md.push('Measured concurrently via `requestAnimationFrame` delta tracking and `PerformanceObserver({ type: \'longtask\' })` while the grid processes large data updates and 2D scrolling (`16.7 ms` = 60fps; `0 ms` means the probe recorded zero Long Task blocking).\n');
     md.push('| Scenario | Browser | Neo.mjs Max RAF (ms) | React AG Grid Max RAF (ms) | Neo.mjs Long-Task Block (ms) | React AG Grid Long-Task Block (ms) |');
     md.push('|:---|:---|---:|---:|---:|---:|');
 
@@ -285,6 +358,9 @@ function generateSystemInfoMarkdown(benchmarkSystemInfo) {
         if (benchmarkSystemInfo.playwrightVersion) table += `| Playwright | ${benchmarkSystemInfo.playwrightVersion} |\n`;
         if (benchmarkSystemInfo.platform) table += `| Platform   | ${benchmarkSystemInfo.platform} |\n`;
         if (benchmarkSystemInfo.arch) table += `| Architecture | ${benchmarkSystemInfo.arch} |\n`;
+        if (benchmarkSystemInfo.measurement?.browser) table += `| Browser used | ${benchmarkSystemInfo.measurement.browser} |\n`;
+        if (benchmarkSystemInfo.measurement?.loadAverages) table += `| Host one-minute load before runs | ${benchmarkSystemInfo.measurement.loadAverages} |\n`;
+        if (benchmarkSystemInfo.measurement?.pairs) table += `| Production pairs | ${benchmarkSystemInfo.measurement.pairs} |\n`;
     }
     return table;
 }
@@ -299,13 +375,35 @@ function generateLibraryVersionsMarkdown(libraryInfo) {
 }
 
 async function generateCombinedReport() {
+    const explicitReceipt = process.argv.some(arg => arg.startsWith('--receipt='));
     try {
         const allStats = {};
-        for (const framework of FRAMEWORKS) {
-            allStats[framework] = await getStatsForFramework(framework);
+        let receipt;
+        const receiptPath = getReceiptPath();
+        if (receiptPath) {
+            receipt = await fs.readJson(receiptPath);
+            if (!Array.isArray(receipt.runs) || !receipt.runs.length) {
+                throw new Error('The benchmark receipt contains no runs');
+            }
+            Object.assign(allStats, getStatsFromReceipt(receipt));
+        } else {
+            for (const framework of FRAMEWORKS) {
+                allStats[framework] = await getStatsForFramework(framework);
+            }
         }
 
-        let finalReport = generateNarrativeReport(allStats);
+        let benchmarkSystemInfo = {};
+        if (receiptPath) {
+            benchmarkSystemInfo = getBenchmarkSystemInfoFromReceipt(receipt, receiptPath);
+        } else {
+            try {
+                benchmarkSystemInfo = await fs.readJson('./benchmark-system-info.json');
+            } catch (e) {
+                console.warn('Could not load benchmark-system-info.json. System and browser info will be omitted.');
+            }
+        }
+
+        let finalReport = generateNarrativeReport(allStats, benchmarkSystemInfo.measurement);
         finalReport += generateCombinedDetailedReport(allStats);
 
         let numberOfRuns = 0;
@@ -320,13 +418,6 @@ async function generateCombinedReport() {
             finalReport += `\n\nThe data is aggregated over **${numberOfRuns} run(s)**.\n`;
         }
 
-        let benchmarkSystemInfo = {};
-        try {
-            benchmarkSystemInfo = await fs.readJson('./benchmark-system-info.json');
-        } catch (e) {
-            console.warn('Could not load benchmark-system-info.json. System and browser info will be omitted.');
-        }
-
         finalReport += generateSystemInfoMarkdown(benchmarkSystemInfo);
         finalReport += generateLibraryVersionsMarkdown(benchmarkSystemInfo.libraries);
         finalReport += generateBrowserVersionsMarkdown(benchmarkSystemInfo.browsers);
@@ -339,6 +430,7 @@ async function generateCombinedReport() {
         console.log(`Benchmark report generated: ${OUTPUT_FILE}`);
     } catch (error) {
         console.error('Failed to generate combined report:', error);
+        if (explicitReceipt) process.exitCode = 1;
     }
 }
 

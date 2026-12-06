@@ -75,6 +75,24 @@ npm run benchmark:accurate:angular-scrolling -- --runs=1
 npm run benchmark:accurate:react-big-data
 ```
 
+### Paired Neo and AG Grid big-data comparison
+
+After setup, run the two production arms on the same machine with no other benchmarks running:
+
+```bash
+node scripts/run-paired-big-data.mjs
+```
+
+The runner defaults to five pairs and alternates Neo → AG Grid, then AG Grid → Neo. It uses Chromium production, one worker, zero retries, and 1× CPU throttle. Neo uses the installed published package and the test checks `useVdomWorker: false` plus the absence of a registered VDom worker. Use `--pairs=1` for a smoke run.
+
+Each invocation prints a fresh directory under `test-results/paired-big-data-*`. It contains the raw Playwright JSON and logs for both arms, a `receipt.json` with run order, test outcomes, numeric samples, versions and host load, and the three Markdown reports. A run with failed or incomplete tests retains its receipt and raw files and exits nonzero before publishing reports into that directory. Keep the receipt beside its generated combined report so the link resolves.
+
+Regenerate the combined report directly from a saved receipt, without running the browser or reconstructing `benchmark-system-info.json`:
+
+```bash
+npm run benchmark:generate-report:big-data-combined -- --receipt=reports/big-data-2026-12-06.json
+```
+
 ### Grid ownership baseline
 
 Run the published baseline on Chromium production with one worker and no throttling. Use distinct result buckets for the published engine and a candidate, and free port 8080 before starting.
