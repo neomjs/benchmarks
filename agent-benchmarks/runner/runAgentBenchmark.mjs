@@ -23,6 +23,12 @@ export const ARMS = Object.freeze([
 ]);
 
 /**
+ * @summary The build task every arm runs, as named in run manifests.
+ * @type {String}
+ */
+export const BUILD_TASK = 'grid-100k-multi-window';
+
+/**
  * @summary Returns the exact ordered list of MCP server names expected for a benchmark arm.
  * @param {String} arm
  * @returns {String[]}
@@ -210,6 +216,65 @@ export function resolveArmFrameworkVersion(arm, rootDir = ROOT_DIR) {
     } catch {
         return null;
     }
+}
+
+/**
+ * @summary Resolves the pinned `neo-agent-skills` version for an arm from its `package.json`; `null` for an arm without it.
+ * @param {String} arm
+ * @param {String} [rootDir=ROOT_DIR]
+ * @returns {String|null}
+ */
+export function resolveArmSkillsVersion(arm, rootDir = ROOT_DIR) {
+    try {
+        const pkgPath = path.join(rootDir, 'agent-benchmarks/arms', arm, 'package.json');
+        if (!fs.existsSync(pkgPath)) return null;
+        const pkg     = fs.readJsonSync(pkgPath),
+              version = pkg.dependencies?.['neo-agent-skills'] ?? pkg.devDependencies?.['neo-agent-skills'];
+        return version ? `neo-agent-skills@${version}` : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * @summary Builds the manifest a `--runs` run writes beside its transcript: what ran, on which versions, what it cost.
+ * `scripts/generate-agent-benchmark-summary.mjs` folds these into one table per task, so a failed or aborted run keeps
+ * its manifest and counts. A run that failed to launch measured no usage, so its tokens are `null`, never zero.
+ * @param {Object} options
+ * @param {Object} options.telemetry The run's telemetry from {@link parseTranscriptTelemetry}
+ * @param {String} options.task
+ * @param {Number} options.run 1-based index of this run
+ * @param {Number} options.runs Runs requested for the cell
+ * @param {String|null} [options.requestedModel=null] The `--model` flag, if any
+ * @param {Date} options.startedAt
+ * @param {Date} options.endedAt
+ * @param {String} [options.rootDir=ROOT_DIR]
+ * @returns {Object}
+ */
+export function buildRunManifest({telemetry, task, run, runs, requestedModel = null, startedAt, endedAt, rootDir = ROOT_DIR}) {
+    return {
+        schema        : 1,
+        task,
+        arm           : telemetry.arm,
+        run,
+        runs,
+        harness       : telemetry.harness,
+        harnessVersion: telemetry.versions?.harnessVersion ?? null,
+        requestedModel,
+        model         : telemetry.resolvedModel ?? null,
+        engine        : telemetry.versions?.frameworkVersion ?? null,
+        skills        : resolveArmSkillsVersion(telemetry.arm, rootDir),
+        pass          : telemetry.pass,
+        runOutcome    : telemetry.runOutcome ?? null,
+        comparable    : telemetry.comparable !== false,
+        startedAt     : startedAt.toISOString(),
+        endedAt       : endedAt.toISOString(),
+        wallTimeMs    : endedAt - startedAt,
+        timeToGreenMs : telemetry.timeToGreenMs,
+        tokens        : telemetry.runOutcome === 'launch_failure' ? null : telemetry.totalTokens,
+        turns         : telemetry.turns ?? null,
+        costUsd       : telemetry.costUsd ?? null
+    };
 }
 
 /**
@@ -566,6 +631,8 @@ export function adaptTranscriptEntry(entry = {}) {
             usage          : null,
             fallbackUsage,
             durationMs     : typeof entry.duration_ms === 'number' ? entry.duration_ms : null,
+            numTurns       : typeof entry.num_turns === 'number' ? entry.num_turns : null,
+            costUsd        : typeof entry.total_cost_usd === 'number' ? entry.total_cost_usd : null,
             toolCalls      : [],
             verificationRun: null
         };
@@ -716,7 +783,8 @@ export function adaptTranscriptEntry(entry = {}) {
  * @param {String} [options.model]
  * @param {{harnessVersion?: String|null, frameworkVersion?: String|null}} [options.versions]
  * @param {Array<{timestamp?: String, pass: Boolean, durationMs?: Number}>} [options.verificationRuns=[]]
- * @returns {{arm: String, harness: String, model: String, versions: {harnessVersion: String|null, frameworkVersion: String|null}, pass: Boolean, timeToGreenMs: Number|null, sessionDurationMs: Number|null, totalTokens: {inputTokens: Number, outputTokens: Number, cachedTokens: Number, total: Number}, toolCallsByServer: {docsKbQueries: Number, neuralLinkRuntimeCalls: Number, fileEdits: Number, shellTestRuns: Number, other: Number}, verificationFailures: Number}}
+ * - `resolvedModel` is the model the transcript reports (`null` when none does); `model` prefers the requested flag. `turns` and `costUsd` are what the harness reports (Claude Code's `result` line), `null` otherwise.
+ * @returns {{arm: String, harness: String, model: String, resolvedModel: String|null, turns: Number|null, costUsd: Number|null, versions: {harnessVersion: String|null, frameworkVersion: String|null}, pass: Boolean, timeToGreenMs: Number|null, sessionDurationMs: Number|null, totalTokens: {inputTokens: Number, outputTokens: Number, cachedTokens: Number, total: Number}, toolCallsByServer: {docsKbQueries: Number, neuralLinkRuntimeCalls: Number, fileEdits: Number, shellTestRuns: Number, other: Number}, verificationFailures: Number}}
  */
 export function parseTranscriptTelemetry(jsonlContent = '', {
     arm              = 'unknown',
@@ -740,7 +808,11 @@ export function parseTranscriptTelemetry(jsonlContent = '', {
         fallbackUsage        = null,
         fallbackDurationMs   = null,
         recordedLaunchFail   = null,
-        recordedRunMeta      = null;
+        recordedRunMeta      = null,
+        // what the harness itself reports, never the requested flag: only a transcript proves which model ran
+        transcriptModel      = null,
+        reportedTurns        = null,
+        reportedCostUsd      = null;
 
     const collectedVerifications = [],
           seenUsageIds           = new Set(),
@@ -766,6 +838,15 @@ export function parseTranscriptTelemetry(jsonlContent = '', {
         }
         if (adapted.model && !detectedModel) {
             detectedModel = adapted.model;
+        }
+        if (adapted.model && !transcriptModel) {
+            transcriptModel = adapted.model;
+        }
+        if (typeof adapted.numTurns === 'number') {
+            reportedTurns = adapted.numTurns;
+        }
+        if (typeof adapted.costUsd === 'number') {
+            reportedCostUsd = adapted.costUsd;
         }
 
         if (adapted.timestamp) {
@@ -860,9 +941,12 @@ export function parseTranscriptTelemetry(jsonlContent = '', {
 
     const parsedResult = {
         arm,
-        harness : detectedHarness || 'unknown',
-        model   : detectedModel   || 'unknown',
-        versions: {
+        harness      : detectedHarness || 'unknown',
+        model        : detectedModel   || 'unknown',
+        resolvedModel: transcriptModel,
+        turns        : reportedTurns,
+        costUsd      : reportedCostUsd,
+        versions     : {
             harnessVersion  : detectedHarnessVer,
             frameworkVersion: versions.frameworkVersion !== undefined
                 ? versions.frameworkVersion
@@ -2310,10 +2394,12 @@ export function formatComparisonMarkdown(report) {
         const tc          = entry.toolCallsByServer || {},
               timeToGreen = entry.timeToGreenMs === null || entry.timeToGreenMs === undefined ? 'N/A' : entry.timeToGreenMs,
               framework   = entry.versions?.frameworkVersion || 'unknown',
+              // the model that ran is the transcript's; a flag no transcript confirmed is marked, as in the summary
+              model       = entry.resolvedModel ?? (entry.model && entry.model !== 'unknown' ? `${entry.model} (requested)` : 'unknown'),
               outcome     = entry.launchFailure || entry.runOutcome === 'launch_failure'
                   ? 'LAUNCH_FAILURE'
                   : (entry.pass ? 'PASS' : 'FAIL');
-        return `| \`${entry.arm}\` | \`${entry.harness || 'unknown'}\` | \`${entry.model || 'unknown'}\` | \`${framework}\` | ${outcome} | ${timeToGreen} | ${entry.totalTokens?.total ?? 0} | ${tc.docsKbQueries ?? 0} | ${tc.neuralLinkRuntimeCalls ?? 0} | ${tc.fileEdits ?? 0} | ${tc.shellTestRuns ?? 0} | ${entry.verificationFailures ?? 0} |`;
+        return `| \`${entry.arm}\` | \`${entry.harness || 'unknown'}\` | \`${model}\` | \`${framework}\` | ${outcome} | ${timeToGreen} | ${entry.totalTokens?.total ?? 0} | ${tc.docsKbQueries ?? 0} | ${tc.neuralLinkRuntimeCalls ?? 0} | ${tc.fileEdits ?? 0} | ${tc.shellTestRuns ?? 0} | ${entry.verificationFailures ?? 0} |`;
     });
 
     return [...header, ...rows, ''].join('\n');
@@ -2420,24 +2506,50 @@ async function main() {
     if (runArms.length > 0) {
         const resolvedHarness = harnessOpt || (modelOpt?.startsWith('gemini') ? 'gemini' : 'claude-code'),
               codexBin        = getFlag('--codex-bin') || 'codex',
+              runsOpt         = getFlag('--runs'),
+              runs            = runsOpt === null ? 1 : Number(runsOpt),
               armResults      = [];
+
+        if (!Number.isInteger(runs) || runs < 1) {
+            console.error(`--runs takes a positive integer, got '${runsOpt}'`);
+            process.exitCode = 1;
+            return;
+        }
+
         for (const arm of runArms) {
-            const {telemetry} = await runCleanRoomArm({
-                arm,
-                harness       : resolvedHarness,
-                model         : modelOpt ?? undefined,
-                cmd           : getFlag('--cmd'),
-                outDir,
-                timeoutMs     : getFlag('--timeout-ms') ? Number(getFlag('--timeout-ms')) : 900000,
-                appPort       : getFlag('--app-port')   ? Number(getFlag('--app-port'))   : undefined,
-                nlPort        : getFlag('--nl-port')    ? Number(getFlag('--nl-port'))    : undefined,
-                keepStage     : args.includes('--keep-stage'),
-                installDeps   : !args.includes('--no-install'),
-                sandbox       : args.includes('--sandbox'),
-                postExitVerify: args.includes('--post-exit-verify'),
-                codexBin
-            });
-            armResults.push(telemetry);
+            // with --runs, each run gets its own out-dir and manifest; without it the flat layout stays as it was
+            for (let run = 1; run <= runs; run++) {
+                const runOutDir   = runsOpt === null ? outDir : path.join(outDir, arm, `run-${run}`),
+                      startedAt   = new Date(),
+                      {telemetry} = await runCleanRoomArm({
+                          arm,
+                          harness       : resolvedHarness,
+                          model         : modelOpt ?? undefined,
+                          cmd           : getFlag('--cmd'),
+                          outDir        : runOutDir,
+                          timeoutMs     : getFlag('--timeout-ms') ? Number(getFlag('--timeout-ms')) : 900000,
+                          appPort       : getFlag('--app-port')   ? Number(getFlag('--app-port'))   : undefined,
+                          nlPort        : getFlag('--nl-port')    ? Number(getFlag('--nl-port'))    : undefined,
+                          keepStage     : args.includes('--keep-stage'),
+                          installDeps   : !args.includes('--no-install'),
+                          sandbox       : args.includes('--sandbox'),
+                          postExitVerify: args.includes('--post-exit-verify'),
+                          codexBin
+                      });
+
+                if (runsOpt !== null) {
+                    await fs.writeJson(path.join(runOutDir, 'manifest.json'), buildRunManifest({
+                        telemetry,
+                        task          : BUILD_TASK,
+                        run,
+                        runs,
+                        requestedModel: modelOpt ?? null,
+                        startedAt,
+                        endedAt       : new Date()
+                    }), {spaces: 2});
+                }
+                armResults.push(telemetry);
+            }
         }
 
         await writeComparisonReport(armResults, outDir);
