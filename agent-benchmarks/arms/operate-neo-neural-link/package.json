@@ -1,0 +1,9 @@
+{
+    "name": "operate-neo-neural-link",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "devDependencies": {
+        "neo-neural-link": "1.0.0"
+    }
+}

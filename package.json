@@ -15,6 +15,7 @@
         "test:react-scrolling"                       : "FRAMEWORK=react npx playwright test tests/react-scrolling.spec.mjs",
         "test:harness-contracts"                     : "node -e \"import('./scripts/run-benchmarks.mjs').then(m => m.ensurePortsFree([8080]))\" && CI=true FRAMEWORK=neo APP=bigData npx playwright test tests/benchmark-harness-contracts.spec.mjs --project=chromium-prod",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
+        "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
         "agent-benchmark:summary"                    : "node scripts/generate-agent-benchmark-summary.mjs agent-benchmarks/results --json agent-benchmarks/results/summary.json",
         "benchmark:accurate:all"                     : "node ./scripts/run-benchmarks.mjs --framework=all --suite=all",
         "benchmark:accurate:angular"                 : "FRAMEWORK=angular node ./scripts/run-benchmarks.mjs --framework=angular --suite=all",
