@@ -108,6 +108,39 @@ npm run test:harness-contracts
 
 For an Engine candidate, use `node scripts/setup.mjs --neo-only --engine-path=../neo` and repeat both runner commands with a candidate-specific `--result-bucket`. Check the emitted `engineProvenance` for the expected checkout and commit. Compare on the same machine and browser, treating a slower latency, more blocking, or lower frame rate outside the published run-to-run spread as a regression to investigate.
 
+### Hop trace: where one scroll hop spends its frames
+
+`tests/neo-big-data-trace.spec.mjs` traces ONE hop of each grid scroll scenario (`scroll-vertical-100k`, `scroll-horizontal-200-cols`, `scroll-diagonal-2d`) by stage and animation frame. It reuses the measured spec's setup and helpers, installs its probes in the page, the App worker and the main thread at run time (no Engine or app source changes, nothing written to the console), and produces no benchmark number: it never writes a `performance` annotation, and `tests/neo-big-data.spec.mjs` is not touched. Chromium only, always headless, and the arm that diffs inside the App worker (`useVdomWorker: false`). It is opt-in: `playwright.config.mjs` ignores the spec unless `NEO_TRACE=1`, which only the command below sets, so `npx playwright test` and `npm run test:all` never collect it.
+
+```bash
+npm run benchmark:trace:neo-scroll
+npm run benchmark:trace:neo-scroll -- --repeat-each=3
+```
+
+To trace a named Engine revision, check it out in the Engine clone, overlay it, and pin the run to it (the run fails when `engineProvenance` is another build). Switch back to the published package afterwards:
+
+```bash
+git -C ../neo checkout <revision>
+node scripts/setup.mjs --neo-only --engine-path=../neo
+NEO_TRACE_ENGINE=<git sha prefix or version> npm run benchmark:trace:neo-scroll -- --repeat-each=3
+node scripts/setup.mjs --neo-only
+```
+
+Each run prints one table per scenario and writes `test-results-data/hop-trace/hop-trace-<engine>-<environment>-<time>-r<repeat>.json` (not wiped by later Playwright runs). The JSON holds `engineProvenance`, `location.pathname`, `Neo.config.environment`, the App worker URL, `document.hidden`, the measured rAF interval, the clock offset between the realms, which probes found their seam, and per scenario the ordered stages (start, end, duration, and the frame each ends in), the frame-floor check, every flight, counts of scroll events, `syncBodies` calls and flights, the raw records, and `complete` with the reasons it is not (`incomplete`). The run also adds a `workerMessagesHopTrace` annotation, one of the families `scripts/run-paired-big-data.mjs` keeps as a diagnostic.
+
+A hop is `complete` only when the apply that landed it belongs to a flight the grid view itself ran (`seams.grid.viewId`; another component's apply is never the landing) and every stage has an end stamp. A stage without one is `observed: false`, and the stage after it has no `start` or `durationMs`, so the interval between them is charged to neither. The run writes its JSON and then fails, so a table that does not trace the scrolled grid's own flight is never reported as a success.
+
+How to read it: the hop is issued inside the apply frame `F` of the hop before it (hop 1 is a warm-up and is never traced; the default is hop 3). The browser fires the scroll event in `F+1`, so a reply from a worker can apply in `F+2` at best. A stamp inside a frame's callbacks belongs to that frame; any other stamp, and every worker stamp, belongs to the first frame that starts after it. `frameFloor.replyMarginMs` is how long before the earliest possible rAF the reply reached the main thread: negative means the hop missed it and lands one frame later. `landingCheck` is the harness itself: reading layout flushes what the apply dirtied, and every measured hop pays it too.
+
+| Variable | Default | Effect |
+|:---|:---|:---|
+| `NEO_TRACE` | set by the command | `1` makes Playwright collect the spec; without it the spec is ignored and running it by file name finds no test |
+| `NEO_TRACE_HOP` | `3` | 1-based hop to trace, 2 to 8 |
+| `NEO_TRACE_SCENARIOS` | all three | comma list of scenario names |
+| `NEO_TRACE_ENGINE` | none | Engine version or git sha prefix the build must carry |
+| `NEO_TRACE_ENTRY` | `/apps/bigdata/` | page to open. The measured specs open this path, which under the `chromium-prod` baseURL is the unbundled development entry (`Neo.config.environment` says so in the JSON). `/dist/production/apps/bigdata/` traces the bundle. |
+| `NEO_TRACE_OUT` | `test-results-data/hop-trace` | output directory |
+
 ## 4. Viewing the Reports
 
 After the test runs are complete, the raw JSON results are stored in the `test-results-data` directory.

@@ -9,6 +9,13 @@ import {
     measureMainThreadProbeInBrowser
 } from './utils/browser-test-helpers.mjs';
 import {
+    buildHopTrace,
+    estimateClockOffset,
+    frameOf,
+    runHopTraceChainInBrowser,
+    scrollScenarios
+} from './utils/hop-trace-helpers.mjs';
+import {
     buildBenchmarkConfig,
     prepareSafeResultsDir,
     resolveSafeResultsDir
@@ -22,6 +29,7 @@ import {
     prepareNeoAppForPublishedInstall,
     writeEngineProvenance
 } from '../scripts/setup.mjs';
+import playwrightConfig from '../playwright.config.mjs';
 
 const expectedEngine = JSON.parse(fs.readFileSync(new URL('../apps/bigData/neo/package.json', import.meta.url))).dependencies['neo.mjs'];
 
@@ -383,5 +391,178 @@ test.describe('Benchmark harness measurement, isolation, and setup contracts (#1
         } finally {
             fs.rmSync(tmpRoot, { recursive: true, force: true });
         }
+    });
+});
+
+test.describe('Hop trace contracts (#27)', () => {
+    test('the trace replays the hop tables and scroll maths of the measured scroll scenarios', async () => {
+        const measured = fs.readFileSync(path.resolve(process.cwd(), 'tests/neo-big-data.spec.mjs'), 'utf8');
+        const table    = name => measured.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\];`))[1];
+
+        const vSteps = table('vSteps').split(',').map(Number);
+        const hSteps = [...table('hSteps').matchAll(/colNum: (\d+),\s+field: '([^']+)'/g)].map(([, colNum, field]) => ({colNum: Number(colNum), field}));
+        const dSteps = [...table('dSteps').matchAll(/rowId: (\d+),\s+colNum: (\d+),\s+field: '([^']+)'/g)]
+            .map(([, rowId, colNum, field]) => ({rowId: Number(rowId), colNum: Number(colNum), field}));
+
+        const {hops: vertical}   = scrollScenarios['scroll-vertical-100k'],
+              {hops: horizontal} = scrollScenarios['scroll-horizontal-200-cols'],
+              {hops: diagonal}   = scrollScenarios['scroll-diagonal-2d'];
+
+        expect(vertical.map(hop => hop.rowId)).toEqual(vSteps);
+        expect(horizontal.map(({colNum, field}) => ({colNum, field}))).toEqual(hSteps);
+        expect(diagonal.map(({rowId, colNum, field}) => ({rowId, colNum, field}))).toEqual(dSteps);
+        expect([vertical, horizontal, diagonal].map(hops => hops.length)).toEqual([8, 8, 8]);
+
+        // The scroll offset of a column is the one formula both specs use
+        const columnFormula = '760 + (colNum - 7) * 100';
+        expect(measured).toContain(columnFormula);
+        expect(runHopTraceChainInBrowser.toString()).toContain(columnFormula);
+    });
+
+    // A frame owns what runs between its first callback and the last microtask after one; everything else belongs to the next frame
+    const frames = [{at: -3, end: 0.1}, {at: 16.5, end: 17}, {at: 27, end: 33.5}, {at: 43.7, end: 44}];
+
+    // One inline vertical hop of the grid view with its whole chain: issue 0, scroll event in frame 1, reply queued at 21.9, earliest rAF at 27
+    const gridHop = () => ({
+        scenario  : {name: 'scroll-vertical-100k', axis: 'vertical', hops: scrollScenarios['scroll-vertical-100k'].hops},
+        hopIndex  : 0,
+        settleMs  : 250,
+        clock     : {offsetMs: 0, uncertaintyMs: 0.1},
+        grid      : {viewId: 'view'},
+        chain     : {
+            issuedAt: [0], checkedAt: [28.1], landedAt: [33], frames, probe: {tvsMs: 33}, hidden: [false, false],
+            records : [
+                {k: 'scroll', t: 10, tid: 'view'},
+                {k: 'toApp', t0: 10.2, t1: 10.5, type: 'scroll'},
+                {k: 'send', t0: 10.3, t1: 10.5, action: 'domEvent', id: 'm1'},
+                {k: 'recv', t: 21.9, action: 'updateVdom', id: 'a1'},
+                {k: 'queue', t: 21.9, replyId: 'a1'},
+                {k: 'rafReq', t: 21.9, hidden: false},
+                {k: 'render', t0: 27, t1: 28, viaRaf: true},
+                {k: 'apply', t0: 27, t1: 28, replyId: 'a1', deltas: 539}
+            ]
+        },
+        appRecords: [
+            {k: 'domEvent', t0: 10.6, t1: 18.2, id: 'm1', eventName: 'scroll'},
+            {k: 'sync', id: 'view', t0: 11, t1: 18, tUpdate: 18, via: 'inline'},
+            {k: 'exec', id: 'view', cn: 'Neo.grid.View', t0: 18.1, t1: 40},
+            {k: 'payload', id: 'view', t0: 19.5, t1: 19.8},
+            {k: 'batch', seq: 1, t0: 19.8, t1: 21, roots: ['view'], deltas: 539},
+            {k: 'post', t0: 21, t1: 21.5, msgId: 'a1', batch: 1, deltas: 539, tAck: 33.4}
+        ]
+    });
+
+    // The grid header's own flight: applied in the grid's render, after the grid's apply and before the landing check
+    const withHeaderFlight = hop => {
+        hop.appRecords.push(
+            {k: 'exec', id: 'header', cn: 'Neo.grid.header.Toolbar', t0: 21.6, t1: 40},
+            {k: 'payload', id: 'header', t0: 21.7, t1: 21.8},
+            {k: 'batch', seq: 2, t0: 21.8, t1: 22.2, roots: ['header'], deltas: 4},
+            {k: 'post', t0: 22.2, t1: 22.4, msgId: 'a2', batch: 2, deltas: 4, tAck: 33.3}
+        );
+        hop.chain.checkedAt = [28.5];
+        hop.chain.records.find(record => record.k === 'render').t1 = 28.4;
+        hop.chain.records.push(
+            {k: 'recv', t: 22.6, action: 'updateVdom', id: 'a2'},
+            {k: 'apply', t0: 28, t1: 28.4, replyId: 'a2', deltas: 4}
+        );
+
+        return hop
+    };
+
+    const stageOf = (trace, key) => trace.stages.find(stage => stage.key === key);
+
+    test('a hop is cut into stages by causal stamps, and each stamp is attributed to an animation frame', async () => {
+        expect([frameOf(frames, 0), frameOf(frames, 10), frameOf(frames, 17), frameOf(frames, 30), frameOf(frames, 50)]).toEqual([0, 1, 1, 2, null]);
+        expect(frameOf(frames, 17, false)).toBe(2);
+        expect(estimateClockOffset([{rtt: 0.4, offset: 1}, {rtt: 0.01, offset: 0.5}])).toMatchObject({offsetMs: 0.5, uncertaintyMs: 0.1, samples: 2});
+        expect(estimateClockOffset([])).toBeNull();
+
+        const trace = buildHopTrace(gridHop());
+
+        expect(trace).toMatchObject({complete: true, incomplete: []});
+        expect(trace.stages.map(stage => [stage.key, stage.durationMs, stage.frame])).toEqual([
+            ['scrollEvent', 10, 1], ['mainHandle', 0.2, 1], ['postToApp', 0.3, 1], ['toApp', 0.1, 1], ['appDispatch', 0.4, 1],
+            ['windowCompute', 7.1, 2], ['collectionYield', 1.4, 2], ['collect', 0.3, 2], ['diff', 1.2, 2], ['postToMain', 0.5, 2],
+            ['toMain', 0.4, 2], ['rafWait', 5.1, 2], ['apply', 1, 2], ['observerWait', 0.1, 2], ['landingCheck', 4.9, 2]
+        ]);
+        expect(trace.stages.reduce((sum, stage) => sum + stage.durationMs, 0)).toBeCloseTo(trace.hopTvsMs, 1);
+        expect(trace.frameFloor).toMatchObject({scrollEventFrame: 'F+1', earliestApplyFrame: 'F+2', appliedFrame: 'F+2', replyBeforeEarliestRaf: true, appliedInEarliestFrame: true});
+        expect(trace.frameFloor.replyMarginMs).toBeCloseTo(5.1, 1);
+        expect(trace.counts).toMatchObject({scrollEvents: 1, syncBodiesCalls: 1, syncBodiesInline: 1, flights: 1, deltaApplies: 1});
+        expect(trace.flights).toMatchObject([{msgId: 'a1', component: 'Neo.grid.View', appliedFrame: 2, landing: true, phase: 'hop'}]);
+    });
+
+    test('a later apply of another component never becomes the landing: the grid view\'s own flight stays it', async () => {
+        const trace = buildHopTrace(withHeaderFlight(gridHop()));
+
+        expect(trace.flights.map(flight => [flight.component, flight.landing])).toEqual([['Neo.grid.View', true], ['Neo.grid.header.Toolbar', false]]);
+        expect(stageOf(trace, 'apply')).toMatchObject({start: 27, end: 28, durationMs: 1});
+        expect(trace.frameFloor.appliedFrame).toBe('F+2');
+        expect(trace).toMatchObject({complete: true, incomplete: []});
+    });
+
+    test('a hop without an applied flight of the grid view is incomplete, whatever else applied', async () => {
+        // Only the header's flight reached the main thread before the landing check
+        const headerOnly = withHeaderFlight(gridHop());
+
+        headerOnly.chain.records = headerOnly.chain.records.filter(record => !(record.k === 'apply' && record.replyId === 'a1'));
+
+        // Without the grid's view id no apply can be tied to the grid
+        const unknownGrid = {...gridHop(), grid: null};
+
+        for (const hop of [headerOnly, unknownGrid]) {
+            const trace = buildHopTrace(hop);
+
+            expect(trace.flights.map(flight => flight.landing)).not.toContain(true);
+            expect(trace.stages.filter(stage => stage.observed).map(stage => stage.key)).toEqual(['observerWait', 'landingCheck']);
+            expect(trace.frameFloor.appliedFrame).toBe('?');
+            expect(trace.complete).toBe(false);
+            expect(trace.incomplete).toEqual([expect.stringContaining('no correlated grid landing')])
+        }
+    });
+
+    test('a hop without main and App records is incomplete: the harness\'s own stamps are not a trace', async () => {
+        const hop = gridHop();
+
+        hop.chain.records = [];
+        hop.appRecords    = [];
+
+        const trace = buildHopTrace(hop);
+
+        expect(trace.flights).toEqual([]);
+        expect(trace.stages.filter(stage => stage.observed).map(stage => stage.key)).toEqual(['observerWait', 'landingCheck']);
+        expect(trace.complete).toBe(false);
+        expect(trace.incomplete).toEqual([expect.stringContaining('no correlated grid landing')])
+    });
+
+    test('a stage without an end stamp is unobserved, and its interval is charged to no stage', async () => {
+        const hop = gridHop();
+
+        // The scroll event the hop's message came from was never recorded
+        hop.chain.records = hop.chain.records.filter(record => record.k !== 'scroll');
+
+        const trace = buildHopTrace(hop);
+
+        expect(stageOf(trace, 'mainHandle')).toMatchObject({observed: true, start: null, end: 10.2, durationMs: null});
+        expect(stageOf(trace, 'scrollEvent')).toMatchObject({observed: false, start: 0, end: null, durationMs: null, frame: null});
+        expect(stageOf(trace, 'postToApp')).toMatchObject({observed: true, start: 10.2, durationMs: 0.3});
+        // The table lost the 10.2 ms of the two stages; it did not move them
+        expect(trace.stages.reduce((sum, stage) => sum + (stage.durationMs ?? 0), 0)).toBeCloseTo(33 - 10.2, 1);
+        expect(trace.complete).toBe(false);
+        expect(trace.incomplete).toEqual([expect.stringContaining('"scrollEvent"')])
+    });
+
+    test('the trace spec is collected only through its dedicated command', async () => {
+        test.skip(process.env.NEO_TRACE === '1', 'NEO_TRACE=1 is the opt-in: the config collects the trace spec by design');
+
+        const {scripts} = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))),
+              specs     = fs.readdirSync(new URL('./', import.meta.url)).filter(name => name.endsWith('.spec.mjs')),
+              ignored   = file => [playwrightConfig.testIgnore ?? []].flat().some(pattern => pattern.test(file));
+
+        // `npx playwright test` and `npm run test:all` leave the trace inactive and every other spec collected
+        expect(specs.filter(ignored)).toEqual(['neo-big-data-trace.spec.mjs']);
+        expect(scripts['benchmark:trace:neo-scroll']).toContain('NEO_TRACE=1 ');
+        expect(scripts['benchmark:trace:neo-scroll']).toContain('tests/neo-big-data-trace.spec.mjs');
     });
 });
