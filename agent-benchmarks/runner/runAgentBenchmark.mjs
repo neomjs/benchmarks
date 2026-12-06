@@ -238,7 +238,7 @@ export function resolveArmSkillsVersion(arm, rootDir = ROOT_DIR) {
 
 /**
  * @summary Builds the manifest a `--runs` run writes beside its transcript: what ran, on which versions, what it cost.
- * `agent-benchmarks/scripts/summarizeRuns.mjs` folds these into one table per task, so a failed or aborted run keeps
+ * `scripts/generate-agent-benchmark-summary.mjs` folds these into one table per task, so a failed or aborted run keeps
  * its manifest and counts.
  * @param {Object} options
  * @param {Object} options.telemetry The run's telemetry from {@link parseTranscriptTelemetry}
@@ -2394,10 +2394,12 @@ export function formatComparisonMarkdown(report) {
         const tc          = entry.toolCallsByServer || {},
               timeToGreen = entry.timeToGreenMs === null || entry.timeToGreenMs === undefined ? 'N/A' : entry.timeToGreenMs,
               framework   = entry.versions?.frameworkVersion || 'unknown',
+              // the model that ran is the transcript's; a flag no transcript confirmed is marked, as in the summary
+              model       = entry.resolvedModel ?? (entry.model && entry.model !== 'unknown' ? `${entry.model} (requested)` : 'unknown'),
               outcome     = entry.launchFailure || entry.runOutcome === 'launch_failure'
                   ? 'LAUNCH_FAILURE'
                   : (entry.pass ? 'PASS' : 'FAIL');
-        return `| \`${entry.arm}\` | \`${entry.harness || 'unknown'}\` | \`${entry.model || 'unknown'}\` | \`${framework}\` | ${outcome} | ${timeToGreen} | ${entry.totalTokens?.total ?? 0} | ${tc.docsKbQueries ?? 0} | ${tc.neuralLinkRuntimeCalls ?? 0} | ${tc.fileEdits ?? 0} | ${tc.shellTestRuns ?? 0} | ${entry.verificationFailures ?? 0} |`;
+        return `| \`${entry.arm}\` | \`${entry.harness || 'unknown'}\` | \`${model}\` | \`${framework}\` | ${outcome} | ${timeToGreen} | ${entry.totalTokens?.total ?? 0} | ${tc.docsKbQueries ?? 0} | ${tc.neuralLinkRuntimeCalls ?? 0} | ${tc.fileEdits ?? 0} | ${tc.shellTestRuns ?? 0} | ${entry.verificationFailures ?? 0} |`;
     });
 
     return [...header, ...rows, ''].join('\n');

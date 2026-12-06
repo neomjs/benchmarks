@@ -4,10 +4,16 @@ import {fileURLToPath} from 'url';
 
 /**
  * @module scripts/generate-agent-benchmark-summary
- * @summary Folds the agent benchmark's run manifests (`<out-dir>/<arm>/run-<k>/manifest.json`, written by
- * `agent-benchmarks/runner/runAgentBenchmark.mjs --runs N`) into one table per task: runs, success rate, and the
- * median and range of tokens, cost, wall time and turns per arm and model. A failed or aborted run counts toward its
- * cell, and a measure no run reported reads `n/a`.
+ * @summary Folds the agent benchmark's results into one table per task and into the export that published views
+ * read. Run manifests (`<arm>/run-<k>/manifest.json`, written by `agent-benchmarks/runner/runAgentBenchmark.mjs
+ * --runs N`) become rows: runs, success rate, and the median and range of tokens, cost, wall time and turns per arm
+ * and model. A failed or aborted run counts toward its cell, and a measure no run reported reads `n/a`.
+ *
+ * A model that has not run yet is declared by a `pending.json` in its results directory,
+ * `{"harness": "claude-code", "model": "claude-fable-5-2", "reason": "budget", "since": "2026-12-06"}`, so a view
+ * shows it as pending from data, never from its own source.
+ *
+ * The export is a function of the results alone: regenerating it from the same directory yields the same bytes.
  *
  * Usage: `node scripts/generate-agent-benchmark-summary.mjs <results-dir> [--json <export-file>]`
  */
@@ -15,24 +21,37 @@ import {fileURLToPath} from 'url';
 const __filename = fileURLToPath(import.meta.url);
 
 /**
- * @summary Reads every `manifest.json` below a directory.
+ * @summary Reads every `manifest.json` and `pending.json` below a directory, in name order.
  * @param {String} dir
- * @returns {Promise<Object[]>}
+ * @returns {Promise<{manifests: Object[], pending: Object[]}>}
+ * @throws {Error} When a `pending.json` lacks its harness, model or reason
  */
-export async function readManifests(dir) {
-    const manifests = [];
+export async function readResults(dir) {
+    const manifests = [],
+          pending   = [],
+          entries   = (await fs.readdir(dir, {withFileTypes: true})).sort((a, b) => a.name.localeCompare(b.name));
 
-    for (const entry of await fs.readdir(dir, {withFileTypes: true})) {
+    for (const entry of entries) {
         const entryPath = path.join(dir, entry.name);
 
         if (entry.isDirectory()) {
-            manifests.push(...await readManifests(entryPath));
+            const nested = await readResults(entryPath);
+
+            manifests.push(...nested.manifests);
+            pending.push(...nested.pending);
         } else if (entry.name === 'manifest.json') {
             manifests.push(await fs.readJson(entryPath));
+        } else if (entry.name === 'pending.json') {
+            const declared = await fs.readJson(entryPath);
+
+            if (!['harness', 'model', 'reason'].every(key => typeof declared[key] === 'string' && declared[key])) {
+                throw new Error(`${entryPath} must name a harness, a model and a reason`);
+            }
+            pending.push({harness: declared.harness, model: declared.model, reason: declared.reason, since: declared.since ?? null});
         }
     }
 
-    return manifests;
+    return {manifests, pending};
 }
 
 /**
@@ -74,7 +93,7 @@ export function summarizeManifests(manifests) {
         cells.get(key).runs.push(manifest);
     }
 
-    const distinct = values => [...new Set(values.filter(Boolean))].join(', ') || null;
+    const distinct = values => [...new Set(values.filter(Boolean))].sort().join(', ') || null;
 
     return [...cells.values()].map(({runs, ...cell}) => {
         const passed = runs.filter(run => run.pass === true).length;
@@ -96,11 +115,29 @@ export function summarizeManifests(manifests) {
 }
 
 /**
- * @summary Renders the summary rows as one Markdown table per task.
+ * @summary Builds the export a published view reads: the measured rows, the declared pending models, and the end of
+ * the newest run they include.
+ * @param {{manifests: Object[], pending: Object[]}} results From {@link readResults}
+ * @returns {{schema: Number, measuredThrough: String|null, rows: Object[], pending: Object[]}}
+ */
+export function buildExport({manifests, pending}) {
+    const ends = manifests.map(manifest => manifest.endedAt).filter(Boolean).sort();
+
+    return {
+        schema         : 1,
+        measuredThrough: ends.at(-1) ?? null,
+        rows           : summarizeManifests(manifests),
+        pending        : [...pending].sort((a, b) => `${a.harness}${a.model}`.localeCompare(`${b.harness}${b.model}`))
+    };
+}
+
+/**
+ * @summary Renders the summary rows as one Markdown table per task, then the pending models.
  * @param {Object[]} rows From {@link summarizeManifests}
+ * @param {Object[]} [pending=[]] From {@link readResults}
  * @returns {String}
  */
-export function renderMarkdown(rows) {
+export function renderMarkdown(rows, pending = []) {
     const format = (value, digits = 0) => value === null ? 'n/a' :
               `${value.median.toFixed(digits)} (${value.min.toFixed(digits)}–${value.max.toFixed(digits)})`,
           tasks  = [...new Set(rows.map(row => row.task))],
@@ -122,6 +159,12 @@ export function renderMarkdown(rows) {
         lines.push('');
     }
 
+    if (pending.length) {
+        lines.push('## Pending', '', '| Harness | Model | Reason | Since |', '|:---|:---|:---|:---|');
+        pending.forEach(entry => lines.push(`| ${entry.harness} | ${entry.model} | ${entry.reason} | ${entry.since ?? 'n/a'} |`));
+        lines.push('');
+    }
+
     return lines.join('\n');
 }
 
@@ -136,10 +179,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         process.exit(1);
     }
 
-    const rows = summarizeManifests(await readManifests(path.resolve(dir)));
+    const summary = buildExport(await readResults(path.resolve(dir)));
 
     if (jsonFile) {
-        await fs.writeJson(path.resolve(jsonFile), {generatedAt: new Date().toISOString(), rows}, {spaces: 2});
+        await fs.writeJson(path.resolve(jsonFile), summary, {spaces: 2});
     }
-    console.log(renderMarkdown(rows));
+    console.log(renderMarkdown(summary.rows, summary.pending));
 }

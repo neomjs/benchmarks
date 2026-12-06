@@ -7,6 +7,8 @@ import os                    from 'node:os';
 import path                  from 'path';
 import {generateRows}        from './tasks/grid-100k-multi-window/data/generateRows.mjs';
 import {
+    buildExport,
+    readResults,
     renderMarkdown,
     summarizeManifests
 } from '../scripts/generate-agent-benchmark-summary.mjs';
@@ -2304,5 +2306,47 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(markdown).toContain('## grid-100k-multi-window');
         expect(markdown).toContain('| arm-c-neo-kb-neural-link | claude-code | claude-opus-5-5 | 3 | 2 |');
         expect(renderMarkdown(summarizeManifests([manifest({costUsd: null})]))).toContain('| n/a |');
+    });
+
+    test('the export carries declared pending models, and regenerating it from the same results yields the same bytes', async () => {
+        const resultsDir = path.join(os.tmpdir(), `neo-agent-bench-export-${Date.now()}`),
+              run        = (k, endedAt, pass = true) => fs.outputJson(
+                  path.join(resultsDir, 'claude/claude-opus-5-5/arm-c-neo-kb-neural-link', `run-${k}`, 'manifest.json'),
+                  {schema: 1, task: 'grid-100k-multi-window', arm: 'arm-c-neo-kb-neural-link', harness: 'claude-code',
+                   model: 'claude-opus-5-5', engine: 'neo.mjs@14.1.0', skills: 'neo-agent-skills@2.18.1', pass,
+                   endedAt, wallTimeMs: 60000, tokens: {total: 1000}, turns: 10, costUsd: 1.5}
+              );
+
+        try {
+            await run(1, '2026-12-06T10:00:00.000Z');
+            await run(2, '2026-12-06T11:00:00.000Z', false);
+            await fs.outputJson(path.join(resultsDir, 'claude/claude-fable-5-2/pending.json'),
+                {harness: 'claude-code', model: 'claude-fable-5-2', reason: 'budget', since: '2026-12-06'});
+
+            const summary = buildExport(await readResults(resultsDir));
+
+            expect(summary.measuredThrough).toBe('2026-12-06T11:00:00.000Z');
+            expect(summary.rows).toHaveLength(1);
+            expect(summary.rows[0]).toMatchObject({model: 'claude-opus-5-5', runs: 2, passed: 1});
+            expect(summary.pending).toEqual([{harness: 'claude-code', model: 'claude-fable-5-2', reason: 'budget', since: '2026-12-06'}]);
+            expect(JSON.stringify(buildExport(await readResults(resultsDir)))).toBe(JSON.stringify(summary));
+            expect(renderMarkdown(summary.rows, summary.pending)).toContain('| claude-code | claude-fable-5-2 | budget | 2026-12-06 |');
+
+            // a declaration the view could not render is refused, naming its file
+            await fs.outputJson(path.join(resultsDir, 'gemini/gemini-4-neon/pending.json'), {harness: 'gemini-cli', model: 'gemini-4-neon'});
+            await expect(readResults(resultsDir)).rejects.toThrow(/gemini-4-neon[/\\]pending\.json must name a harness, a model and a reason/);
+        } finally {
+            await fs.remove(resultsDir);
+        }
+    });
+
+    test('the comparison report names the model the transcript reports, never the flag in its place', () => {
+        const markdown = formatComparisonMarkdown({task: 'grid-100k-multi-window', generatedAt: '2026-12-06T00:00:00.000Z', arms: [
+            {arm: 'arm-c-neo-kb-neural-link', harness: 'claude-code', model: 'opus', resolvedModel: 'claude-opus-5-5', versions: {frameworkVersion: 'neo.mjs@14.1.0'}, pass: true},
+            {arm: 'arm-b-neo-kb-only',        harness: 'claude-code', model: 'opus', resolvedModel: null,              versions: {frameworkVersion: 'neo.mjs@14.1.0'}, pass: false}
+        ]});
+
+        expect(markdown).toContain('| `arm-c-neo-kb-neural-link` | `claude-code` | `claude-opus-5-5` |');
+        expect(markdown).toContain('| `arm-b-neo-kb-only` | `claude-code` | `opus (requested)` |');
     });
 });
