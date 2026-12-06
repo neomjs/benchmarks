@@ -21,6 +21,24 @@ import {fileURLToPath} from 'url';
 const __filename = fileURLToPath(import.meta.url);
 
 /**
+ * @summary A comparator over the given keys in code-point order, so the order never depends on the host's locale.
+ * @param {...String} keys
+ * @returns {Function}
+ */
+function byKeys(...keys) {
+    return (a, b) => {
+        for (const key of keys) {
+            const x = String(a[key] ?? ''),
+                  y = String(b[key] ?? '');
+
+            if (x !== y) return x < y ? -1 : 1;
+        }
+
+        return 0;
+    };
+}
+
+/**
  * @summary Reads every `manifest.json` and `pending.json` below a directory, in name order.
  * @param {String} dir
  * @returns {Promise<{manifests: Object[], pending: Object[]}>}
@@ -29,7 +47,7 @@ const __filename = fileURLToPath(import.meta.url);
 export async function readResults(dir) {
     const manifests = [],
           pending   = [],
-          entries   = (await fs.readdir(dir, {withFileTypes: true})).sort((a, b) => a.name.localeCompare(b.name));
+          entries   = (await fs.readdir(dir, {withFileTypes: true})).sort(byKeys('name'));
 
     for (const entry of entries) {
         const entryPath = path.join(dir, entry.name);
@@ -111,7 +129,7 @@ export function summarizeManifests(manifests) {
             wallTimeMs : spread(runs.map(run => run.wallTimeMs)),
             turns      : spread(runs.map(run => run.turns))
         };
-    }).sort((a, b) => `${a.task}${a.arm}${a.model}`.localeCompare(`${b.task}${b.arm}${b.model}`));
+    }).sort(byKeys('task', 'arm', 'harness', 'model'));
 }
 
 /**
@@ -127,7 +145,7 @@ export function buildExport({manifests, pending}) {
         schema         : 1,
         measuredThrough: ends.at(-1) ?? null,
         rows           : summarizeManifests(manifests),
-        pending        : [...pending].sort((a, b) => `${a.harness}${a.model}`.localeCompare(`${b.harness}${b.model}`))
+        pending        : [...pending].sort(byKeys('harness', 'model'))
     };
 }
 
@@ -174,7 +192,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
           jsonFile = jsonIdx > -1 ? args[jsonIdx + 1] : null,
           dir      = args.find((arg, i) => !arg.startsWith('--') && (jsonIdx === -1 || i !== jsonIdx + 1));
 
-    if (!dir) {
+    if (!dir || (jsonIdx > -1 && (!jsonFile || jsonFile.startsWith('--')))) {
         console.error('Usage: node scripts/generate-agent-benchmark-summary.mjs <results-dir> [--json <export-file>]');
         process.exit(1);
     }
@@ -182,7 +200,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     const summary = buildExport(await readResults(path.resolve(dir)));
 
     if (jsonFile) {
-        await fs.writeJson(path.resolve(jsonFile), summary, {spaces: 2});
+        await fs.outputJson(path.resolve(jsonFile), summary, {spaces: 2});
     }
     console.log(renderMarkdown(summary.rows, summary.pending));
 }

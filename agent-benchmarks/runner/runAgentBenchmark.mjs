@@ -239,7 +239,7 @@ export function resolveArmSkillsVersion(arm, rootDir = ROOT_DIR) {
 /**
  * @summary Builds the manifest a `--runs` run writes beside its transcript: what ran, on which versions, what it cost.
  * `scripts/generate-agent-benchmark-summary.mjs` folds these into one table per task, so a failed or aborted run keeps
- * its manifest and counts.
+ * its manifest and counts. A run that failed to launch measured no usage, so its tokens are `null`, never zero.
  * @param {Object} options
  * @param {Object} options.telemetry The run's telemetry from {@link parseTranscriptTelemetry}
  * @param {String} options.task
@@ -271,7 +271,7 @@ export function buildRunManifest({telemetry, task, run, runs, requestedModel = n
         endedAt       : endedAt.toISOString(),
         wallTimeMs    : endedAt - startedAt,
         timeToGreenMs : telemetry.timeToGreenMs,
-        tokens        : telemetry.totalTokens,
+        tokens        : telemetry.runOutcome === 'launch_failure' ? null : telemetry.totalTokens,
         turns         : telemetry.turns ?? null,
         costUsd       : telemetry.costUsd ?? null
     };

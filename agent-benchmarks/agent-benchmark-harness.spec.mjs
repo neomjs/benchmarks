@@ -18,6 +18,7 @@ import {
     allocateFreePort,
     buildAgentSpawnSpec,
     buildCleanRoomChildEnv,
+    buildRunManifest,
     classifyToolCall,
     cleanupStagedCredentials,
     expectedArmMcpDescriptors,
@@ -2202,10 +2203,18 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         test.setTimeout(120000);
 
         const outDir  = path.join(os.tmpdir(), `neo-agent-bench-runs-${Date.now()}`),
+              probe   = `${outDir}-probe.txt`,
               // a workspace reused from the run before would still hold the marker, and this run would end without its result line
               mockCmd = [
                   'test ! -e .bench-run-marker',
                   'touch .bench-run-marker',
+                  // the listener the run before left on its port must be gone before this run starts
+                  `prev=$(tail -n 1 '${probe}' 2>/dev/null | cut -d' ' -f1)`,
+                  `if [ -n "$prev" ] && node -e "require('net').connect(+process.argv[1], '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))" "$prev"; then echo leaked >> '${probe}'; fi`,
+                  `echo "$PORT \${NEO_LEAK_PROBE-unset} \${CLAUDECODE-unset}" >> '${probe}'`,
+                  // a listener that outlives the agent unless the runner tears the run down
+                  '(node -e "require(\'net\').createServer().listen(+process.env.PORT, \'127.0.0.1\')" &)',
+                  'sleep 0.5',
                   'printf \'%s\\n\' \'{"type":"system","claude_code_version":"2.1.119","model":"claude-opus-5-5"}\'',
                   'printf \'%s\\n\' \'{"type":"result","duration_ms":250,"num_turns":7,"total_cost_usd":0.42,"usage":{"input_tokens":400,"output_tokens":80}}\''
               ].join(' && ');
@@ -2216,16 +2225,22 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 [
                     path.join(ROOT_DIR, 'agent-benchmarks/runner/runAgentBenchmark.mjs'),
                     '--run-arm', 'arm-b-neo-kb-only',
-                    '--runs', '2',
+                    '--runs', '3',
                     '--model', 'opus',
                     '--cmd', mockCmd,
                     '--no-install',
                     '--out-dir', outDir
                 ],
-                {cwd: ROOT_DIR, env: process.env, encoding: 'utf8'}
+                {cwd: ROOT_DIR, env: {...process.env, CLAUDECODE: '1', NEO_LEAK_PROBE: '1'}, encoding: 'utf8'}
             );
 
-            for (const run of [1, 2]) {
+            const probes = (await fs.readFile(probe, 'utf8')).trim().split('\n');
+
+            expect(probes, 'no run met the listener of the run before it').not.toContain('leaked');
+            expect(probes).toHaveLength(3);
+            probes.forEach(line => expect(line, 'no NEO_* variable and no CLAUDECODE reaches a run').toMatch(/^\d+ unset unset$/));
+
+            for (const run of [1, 2, 3]) {
                 const manifest = await fs.readJson(path.join(outDir, 'arm-b-neo-kb-only', `run-${run}`, 'manifest.json'));
 
                 expect(manifest).toMatchObject({
@@ -2233,7 +2248,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                     task          : 'grid-100k-multi-window',
                     arm           : 'arm-b-neo-kb-only',
                     run,
-                    runs          : 2,
+                    runs          : 3,
                     harness       : 'custom-cmd',
                     harnessVersion: '2.1.119',
                     requestedModel: 'opus',
@@ -2248,9 +2263,10 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 expect(manifest.wallTimeMs).toBeGreaterThan(0);
             }
 
-            expect(await fs.pathExists(path.join(outDir, 'arm-b-neo-kb-only', 'run-3'))).toBe(false);
+            expect(await fs.pathExists(path.join(outDir, 'arm-b-neo-kb-only', 'run-4'))).toBe(false);
         } finally {
             await fs.remove(outDir);
+            await fs.remove(probe);
         }
     });
 
@@ -2348,5 +2364,37 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
         expect(markdown).toContain('| `arm-c-neo-kb-neural-link` | `claude-code` | `claude-opus-5-5` |');
         expect(markdown).toContain('| `arm-b-neo-kb-only` | `claude-code` | `opus (requested)` |');
+    });
+
+    test('a run that failed to launch records no tokens, so it never pulls a cell\'s token spread to zero', () => {
+        const telemetry = {arm: 'arm-c-neo-kb-neural-link', harness: 'claude-code', resolvedModel: 'claude-opus-5-5', pass: false, runOutcome: 'launch_failure',
+                           versions: {}, totalTokens: {inputTokens: 0, outputTokens: 0, cachedTokens: 0, total: 0}},
+              manifest  = buildRunManifest({telemetry, task: 'grid-100k-multi-window', run: 3, runs: 3, rootDir: ROOT_DIR,
+                           startedAt: new Date('2026-12-06T10:00:00.000Z'), endedAt: new Date('2026-12-06T10:00:02.000Z')});
+
+        expect(manifest.tokens).toBeNull();
+
+        const passing = {task: 'grid-100k-multi-window', arm: 'arm-c-neo-kb-neural-link', harness: 'claude-code', model: 'claude-opus-5-5', pass: true, tokens: {total: 1000}},
+              [row]   = summarizeManifests([passing, {...passing, tokens: {total: 1200}}, manifest]);
+
+        expect(row).toMatchObject({runs: 3, passed: 2});
+        expect(row.tokens).toEqual({median: 1100, min: 1000, max: 1200, n: 2});
+    });
+
+    test('the summary orders cells by task, arm, harness and model in code-point order, whatever the input order', () => {
+        const cell  = (harness, model) => ({task: 'grid-100k-multi-window', arm: 'arm-b-neo-kb-only', harness, model, pass: true}),
+              runs  = [cell('gemini-cli', 'shared-model'), cell('claude-code', 'shared-model'), cell('codex', 'Zeta'), cell('codex', 'alpha')],
+              order = rows => rows.map(row => `${row.harness}/${row.model}`);
+
+        // code points, not the host's collation: `Zeta` sorts before `alpha`
+        expect(order(summarizeManifests(runs))).toEqual(['claude-code/shared-model', 'codex/Zeta', 'codex/alpha', 'gemini-cli/shared-model']);
+        expect(JSON.stringify(summarizeManifests([...runs].reverse()))).toBe(JSON.stringify(summarizeManifests(runs)));
+
+        const pending = [{harness: 'codex', model: 'b', reason: 'budget', since: null}, {harness: 'claude-code', model: 'z', reason: 'budget', since: null}];
+
+        expect(buildExport({manifests: [], pending}).pending.map(entry => entry.harness)).toEqual(['claude-code', 'codex']);
+
+        // `--json` without a file path is a usage error, never an export named after the next flag
+        expect(() => execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts/generate-agent-benchmark-summary.mjs'), os.tmpdir(), '--json'], {stdio: 'pipe'})).toThrow();
     });
 });
