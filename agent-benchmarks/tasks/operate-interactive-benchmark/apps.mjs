@@ -35,7 +35,7 @@ export const APPS = Object.freeze({
         path   : '/',
         install: 'ci',
         link   : Object.freeze(['node_modules']),
-        skip   : Object.freeze([]),
+        skip   : Object.freeze(['.vite']),
         serve  : Object.freeze(['run', 'dev', '--', '--port', '{port}', '--strictPort', '--host', '127.0.0.1'])
     }),
     angular: Object.freeze({
@@ -166,7 +166,7 @@ export async function stopServer(child) {
 
 /**
  * @summary Launches one headless Chromium that exposes a DevTools endpoint on `cdpPort`, the way an arm's tools reach a page.
- * The first page of its one context is the page they operate.
+ * The one page of its one context, once {@link openAppPage} has opened the app in it, is the page they operate.
  * @param {Object} options
  * @param {Number} options.cdpPort
  * @returns {Promise<import('@playwright/test').BrowserContext>}
@@ -182,16 +182,20 @@ export async function launchBrowser({cdpPort}) {
 }
 
 /**
- * @summary Opens an app page in a new page of `context` and waits until the toolbar shows its first button.
+ * @summary Opens an app page as the only page of `context` and waits until the toolbar shows its first button. The page the
+ * browser started with navigates to `url` (a new page opens when it has none) and any other page is closed, so the tools of an
+ * agent that attach to the browser find the app as their one and current tab.
  * @param {import('@playwright/test').BrowserContext} context
  * @param {String} url
  * @param {Object} [options]
- * @param {function(import('@playwright/test').Page): void} [options.onPage] Called with the new page before it navigates
+ * @param {function(import('@playwright/test').Page): void} [options.onPage] Called with the page before it navigates
  * @returns {Promise<import('@playwright/test').Page>}
  */
 export async function openAppPage(context, url, {onPage = () => {}} = {}) {
-    const page = await context.newPage();
+    const [initial, ...others] = context.pages(),
+          page                 = initial ?? await context.newPage();
 
+    await Promise.all(others.map(other => other.close()));
     onPage(page);
     await page.goto(url);
     await page.getByRole('button', {name: OPERATIONS[0].button, exact: true}).waitFor();

@@ -13,9 +13,9 @@ import {
     readVerificationRuns,
     stageArmWorkspace
 } from './runner/runAgentBenchmark.mjs';
-import {APPS, launchBrowser, openAppPage, prepareApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
-import {checkOperateEndState, readGridState}                                   from './tasks/operate-interactive-benchmark/checker.mjs';
-import {FIXED_TARGETS_QUERY, OPERATIONS, STACKS}                               from './tasks/operate-interactive-benchmark/operations.mjs';
+import {APPS, launchBrowser, openAppPage, prepareApp, stageApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
+import {checkOperateEndState, readGridState}                                            from './tasks/operate-interactive-benchmark/checker.mjs';
+import {FIXED_TARGETS_QUERY, OPERATIONS, STACKS}                                        from './tasks/operate-interactive-benchmark/operations.mjs';
 
 /**
  * The `operate-interactive-benchmark` task: the three interactive benchmark apps, their fixed-target mode, the checker,
@@ -62,7 +62,7 @@ for (const stack of Object.keys(APPS)) {
         let baseUrl, cdpUrl, context, pageErrors, server;
 
         /**
-         * @summary Opens the app in a fresh page, so no state survives from an earlier test. The context holds no other app page.
+         * @summary Opens the app in a fresh page, so no state survives from an earlier test. The context holds no other page.
          * Uncaught page errors are collected in `pageErrors`.
          * @param {Object} [options]
          * @param {Boolean} [options.fixed=true] Whether the page asks for fixed targets
@@ -97,6 +97,18 @@ for (const stack of Object.keys(APPS)) {
 
         test.afterEach(async () => {
             await Promise.all((context?.pages() ?? []).filter(page => /^https?:/.test(page.url())).map(page => page.close()));
+        });
+
+        test('the app is the only page of the browser, the tab an arm\'s tools start on', async () => {
+            const page = await openApp();
+
+            expect(context.pages()).toEqual([page]);
+            await expect(page).toHaveTitle(STACKS[stack].title);
+
+            // what a DevTools client finds: the endpoint lists one page, the app
+            const targets = (await (await fetch(`${cdpUrl}/json/list`)).json()).filter(target => target.type === 'page');
+
+            expect(targets.map(target => target.url)).toEqual([page.url()]);
         });
 
         test('the scripted operator performs the four operations in order and the checker scores 4/4', async () => {
@@ -231,7 +243,9 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
             for (const run of [1, 2]) {
                 const {manifest, verdicts} = await readRun(outDir, arm, run);
 
-                expect(manifest, `run ${run}`).toMatchObject({task: OPERATE_TASK, arm, run, runs: 2, pass: true, runOutcome: 'passed'});
+                expect(manifest, `run ${run}`).toMatchObject({
+                    task: OPERATE_TASK, arm, run, runs: 2, pass: true, runOutcome: 'passed', exit: {code: 0, signal: null, timedOut: false}
+                });
                 expect(manifest.timeToGreenMs, `run ${run}`).toBeGreaterThanOrEqual(0);
                 expect(verdicts, `run ${run}`).toHaveLength(1);
                 expect(verdicts[0], `run ${run}`).toMatchObject({type: 'benchmark_verification', arm, pass: true, score: 1});
@@ -252,6 +266,29 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
             );
         });
     }
+
+    test('an agent that exits 23 after a correct run has failed the task: its page passes, the run does not, and the exit is recorded', async () => {
+        test.setTimeout(300000);
+
+        const arm    = 'operate-react-dom',
+              outDir = path.join(tempRoot, 'exit-23');
+
+        await prepareApp(ARM_DECLARATIONS[arm].stack, {rootDir: ROOT_DIR});
+        await runOperateArm({arm, outDir, runs: 1, cmd: `node '${SCRIPTED_RUN}'; exit 23`});
+
+        const {manifest, verdicts} = await readRun(outDir, arm, 1);
+
+        expect(verdicts).toHaveLength(1);
+        expect(verdicts[0]).toMatchObject({pass: true, score: 1});
+        expect(manifest).toMatchObject({
+            task         : OPERATE_TASK,
+            arm,
+            pass         : false,
+            runOutcome   : 'task_failed',
+            timeToGreenMs: null,
+            exit         : {code: 23, signal: null, timedOut: false}
+        });
+    });
 
     test('an agent that closes the page it operated is scored as failing every operation, with the reason', async () => {
         test.setTimeout(300000);
@@ -277,7 +314,7 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
         expect(verdicts[0].error).toMatch(/closed/i);
     });
 
-    test('the browser is headless and no dev server is told to open one', async () => {
+    test('the browser is headless and holds only the app, and no dev server is told to open one', async () => {
         test.setTimeout(300000);
 
         const arm       = 'operate-neo-dom',
@@ -288,8 +325,10 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
                   "import {execFileSync} from 'node:child_process';",
                   "import fs              from 'node:fs';",
                   'const version  = await (await fetch(`${process.env.AGENT_BENCH_CDP_URL}/json/version`)).json(),',
+                  '      targets  = await (await fetch(`${process.env.AGENT_BENCH_CDP_URL}/json/list`)).json(),',
                   "      commands = execFileSync('ps', ['-axo', 'command'], {encoding: 'utf8'}).split('\\n').filter(line => line.includes(`--port ${process.env.PORT}`));",
-                  "fs.writeFileSync(process.argv[2], JSON.stringify({browser: version.Browser, cdpUrl: process.env.AGENT_BENCH_CDP_URL, port: process.env.PORT, commands}));"
+                  "const pages = targets.filter(target => target.type === 'page').map(target => target.url);",
+                  "fs.writeFileSync(process.argv[2], JSON.stringify({browser: version.Browser, pages, cdpUrl: process.env.AGENT_BENCH_CDP_URL, port: process.env.PORT, commands}));"
               ].join('\n');
 
         // the table the runner serves from: a headless script or a dev server that opens nothing, never `--open`
@@ -307,6 +346,7 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
         const facts = await fs.readJson(factsPath);
 
         expect(facts.browser).toMatch(/^HeadlessChrome\//);
+        expect(facts.pages, 'the agent finds the app as the only page of the browser').toEqual([expect.stringContaining(`?${FIXED_TARGETS_QUERY}`)]);
         expect(facts.cdpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
         expect(facts.commands.length, 'the dev server of the staged app is running on the staged port').toBeGreaterThan(0);
         expect(facts.commands.filter(command => command.includes('--open'))).toEqual([]);
@@ -344,5 +384,37 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
         } finally {
             await Promise.all(Object.values(staged).map(({stageRoot}) => fs.remove(stageRoot)));
         }
+    });
+
+    test('a staged React copy starts without the Vite cache of the original, and links nothing but its node_modules', async () => {
+        const rootDir  = path.join(tempRoot, 'original'),
+              original = path.join(rootDir, APPS.react.dir);
+
+        await fs.outputFile(path.join(original, 'package.json'), '{}');
+        await fs.outputFile(path.join(original, 'src/main.jsx'), '');
+        await fs.outputFile(path.join(original, '.vite/deps/react.js'), '');
+        await fs.outputFile(path.join(original, 'node_modules/react/index.js'), '');
+
+        const staged = await stageApp('react', {rootDir, stageRoot: path.join(tempRoot, 'staged')});
+
+        expect((await fs.readdir(staged)).sort()).toEqual(['node_modules', 'package.json', 'src']);
+        expect(await fs.realpath(path.join(staged, 'node_modules'))).toBe(await fs.realpath(path.join(original, 'node_modules')));
+        expect((await fs.lstat(path.join(staged, 'src'))).isSymbolicLink(), 'the sources are copied, not linked').toBe(false);
+    });
+
+    test('Vite of the React app caches in the app folder, an entry a staged copy leaves out, and never in the node_modules it links', async () => {
+        const stageRoot = path.join(tempRoot, 'staged-react'),
+              resolve   = "import {resolveConfig} from 'vite'; const {root, cacheDir} = await resolveConfig({}, 'serve'); console.log(JSON.stringify({root, cacheDir}));";
+
+        await prepareApp('react', {rootDir: ROOT_DIR});
+
+        const staged           = await stageApp('react', {rootDir: ROOT_DIR, stageRoot}),
+              {stdout}         = await execFileAsync(process.execPath, ['--input-type=module', '-e', resolve], {cwd: staged}),
+              {root, cacheDir} = JSON.parse(stdout),
+              [top]            = path.relative(root, cacheDir).split(path.sep);
+
+        expect(top, `${cacheDir} is inside the app folder ${root}`).not.toBe('..');
+        expect(APPS.react.skip, `${cacheDir} is left out of a staged copy`).toContain(top);
+        expect(APPS.react.link, `${cacheDir} is not written through a link to the original`).not.toContain(top);
     });
 });

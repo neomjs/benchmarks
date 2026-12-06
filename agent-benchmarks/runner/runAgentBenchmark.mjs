@@ -486,11 +486,11 @@ export function resolveArmSkillsVersion(arm, rootDir = ROOT_DIR) {
 }
 
 /**
- * @summary Builds the manifest a `--runs` run writes beside its transcript: what ran, on which versions, what it cost.
- * `scripts/generate-agent-benchmark-summary.mjs` folds these into one table per task, so a failed or aborted run keeps
- * its manifest and counts. A run that failed to launch measured no usage, so its tokens are `null`, never zero.
+ * @summary Builds the manifest a `--runs` run writes beside its transcript: what ran, on which versions, how the agent
+ * exited, what it cost. `scripts/generate-agent-benchmark-summary.mjs` folds these into one table per task, so a failed or
+ * aborted run keeps its manifest and counts. A run that failed to launch measured no usage, so its tokens are `null`, never zero.
  * @param {Object} options
- * @param {Object} options.telemetry The run's telemetry from {@link parseTranscriptTelemetry}
+ * @param {Object} options.telemetry The run's telemetry from {@link parseTranscriptTelemetry}, with the `exit` of its agent
  * @param {String} options.task
  * @param {Number} options.run 1-based index of this run
  * @param {Number} options.runs Runs requested for the cell
@@ -515,6 +515,7 @@ export function buildRunManifest({telemetry, task, run, runs, requestedModel = n
         skills        : resolveArmSkillsVersion(telemetry.arm, rootDir),
         pass          : telemetry.pass,
         runOutcome    : telemetry.runOutcome ?? null,
+        exit          : telemetry.exit ?? null,
         comparable    : telemetry.comparable !== false,
         startedAt     : startedAt.toISOString(),
         endedAt       : endedAt.toISOString(),
@@ -2342,6 +2343,8 @@ async function scoreOperateRun({arm, stack, session, checker}) {
  * A build arm is verified by its agent (`--verify-arm`, optionally again after it exits). An operate arm gets a browser: the runner
  * serves the staged app, opens it headless with a DevTools port (`AGENT_BENCH_CDP_URL` in the agent's environment, and the endpoint
  * its MCP server attaches to), and scores the page itself once the agent exits, appending the verdict to the arm's verify log.
+ * For either, the telemetry records the agent's `exit` as `{code, signal, timedOut}`, and the run passes only when its checks pass
+ * and the agent left cleanly: code 0, no signal, no timeout. Any other exit leaves `pass` false and `timeToGreenMs` `null`.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.harness='claude-code']
@@ -2544,7 +2547,8 @@ export async function runCleanRoomArm({
         }
         await writeChain;
 
-        const exitedUnsuccessfully = childTimedOut || childExitSignal !== null || (childExitCode !== null && childExitCode !== 0),
+        const exit                 = {code: childExitCode, signal: childExitSignal, timedOut: childTimedOut},
+              exitedUnsuccessfully = childTimedOut || childExitSignal !== null || (childExitCode !== null && childExitCode !== 0),
               isLaunchFailure      = !sawAgentEvent && exitedUnsuccessfully;
 
         if (isLaunchFailure) {
@@ -2590,6 +2594,14 @@ export async function runCleanRoomArm({
                   },
                   verificationRuns
               });
+
+        telemetry.exit = exit;
+
+        // an agent that did not leave cleanly has not completed the task, however its checks came out
+        if (exitedUnsuccessfully) {
+            telemetry.pass          = false;
+            telemetry.timeToGreenMs = null;
+        }
 
         telemetry.runOutcome    = telemetry.launchFailure
             ? 'launch_failure'
