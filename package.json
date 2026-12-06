@@ -25,6 +25,7 @@
         "benchmark:accurate:react-big-data"          : "FRAMEWORK=react node ./scripts/run-benchmarks.mjs --framework=react --suite=big-data",
         "benchmark:accurate:react"                   : "FRAMEWORK=react node ./scripts/run-benchmarks.mjs --framework=react --suite=all",
         "benchmark:accurate:react-scrolling"         : "FRAMEWORK=react node ./scripts/run-benchmarks.mjs --framework=react --suite=scrolling",
+        "benchmark:trace:neo-scroll"                 : "FRAMEWORK=neo APP=bigData npx playwright test tests/neo-big-data-trace.spec.mjs --project=chromium-prod --workers=1 --retries=0",
         "benchmark:generate-report:angular"          : "node ./scripts/generate-report.mjs --framework=angular",
         "benchmark:generate-report:neo"              : "node ./scripts/generate-report.mjs --framework=neo",
         "benchmark:generate-report:react"            : "node ./scripts/generate-report.mjs --framework=react",
