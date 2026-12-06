@@ -35,6 +35,10 @@ import {
  * installed at run time (no Engine or app source changes) and no measured number produced: this spec is a diagnosis
  * tool, it never writes a `performance` annotation, and the measured spec is not touched. See REPRODUCIBILITY.md.
  *
+ * Opt-in: `playwright.config.mjs` ignores this spec unless NEO_TRACE=1, which only `npm run benchmark:trace:neo-scroll` sets.
+ * A hop that is not `complete` (no landing of the grid view's own flight, or a stage without an end stamp) fails the run
+ * after the JSON is written.
+ *
  * Knobs (environment):
  *   NEO_TRACE_HOP        1-based hop to trace, 2..8 (default 3: hop 1 is the warm-up)
  *   NEO_TRACE_SCENARIOS  comma list of scenario names (default: all three)
@@ -191,7 +195,7 @@ test('should trace one hop of each grid scroll scenario by stage and frame', asy
           ];
 
     expect(missing, 'seams the trace needs are missing at this Engine revision').toEqual([]);
-    expect(appProbes.grid, 'the grid container must be reachable from the App worker').toBeTruthy();
+    expect(appProbes.grid?.viewId, 'the grid container and its view must be reachable from the App worker').toBeTruthy();
 
     const clock = estimateClockOffset(await page.evaluate(pingHopTraceClockInBrowser, 40));
     expect(clock, 'the App worker must answer the clock ping').toBeTruthy();
@@ -207,10 +211,11 @@ test('should trace one hop of each grid scroll scenario by stage and frame', asy
 
         const chain      = await page.evaluate(runHopTraceChainInBrowser, {axis: scenario.axis, hops: scenario.hops, hopIndex, name, settleMs: SETTLE_MS}),
               appRecords = await appWorker.evaluate(drainHopTraceInBrowser),
-              trace      = buildHopTrace({scenario, hopIndex, chain, appRecords, clock, settleMs: SETTLE_MS});
+              trace      = buildHopTrace({scenario, hopIndex, chain, appRecords, clock, grid: appProbes.grid, settleMs: SETTLE_MS});
 
         expect(chain.hidden, 'the document must stay visible during the hop').toEqual([false, false]);
-        expect(trace.stages.length, `the ${name} hop produced no critical path`).toBeGreaterThan(0);
+        // Soft: the run still writes its JSON, `complete: false` and all, before it fails
+        expect.soft(trace.incomplete, `the ${name} hop is not a complete trace of the grid view's own flight`).toEqual([]);
 
         traces.push(trace);
         console.log('\n' + formatHopTable(trace));
@@ -272,6 +277,7 @@ test('should trace one hop of each grid scroll scenario by stage and frame', asy
             hop      : hopNumber,
             scenarios: traces.map(trace => ({
                 scenario    : trace.scenario,
+                complete    : trace.complete,
                 hopTvsMs    : trace.hopTvsMs,
                 appliedFrame: trace.frameFloor.appliedFrame,
                 replyBeforeEarliestRaf: trace.frameFloor.replyBeforeEarliestRaf,

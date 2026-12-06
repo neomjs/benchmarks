@@ -16,6 +16,8 @@ const prodBaseURL = isReact ? 'http://localhost:4173' : 'http://localhost:8080/d
  */
 export default defineConfig({
   testDir: './tests',
+  /* The hop trace is a diagnosis tool, not a benchmark: only `npm run benchmark:trace:neo-scroll` (NEO_TRACE=1) collects it */
+  testIgnore: process.env.NEO_TRACE === '1' ? undefined : /neo-big-data-trace\.spec\.mjs/,
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */

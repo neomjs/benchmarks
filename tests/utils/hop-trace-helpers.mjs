@@ -597,25 +597,28 @@ export const frameOf = (frames, t, inMainRealm = true) => {
 export const frameName = relative => relative === null || relative === undefined ? '?' : relative === 0 ? 'F' : relative > 0 ? `F+${relative}` : `F${relative}`;
 
 /**
- * @summary Turns the raw records of one traced hop into ordered stages (the critical path to the apply that made the hop land), flights, counts, frames and the frame-floor check.
+ * @summary Turns the raw records of one traced hop into ordered stages (the critical path to the apply of the grid view's own flight that made the hop land), flights, counts, frames and the frame-floor check.
+ * The landing is the last apply before the landing check whose flight the grid view ran; another component's apply is never the landing.
+ * `complete` is false, and `incomplete` says why, when there is no such landing or a stage has no observed end stamp. A stage without one is
+ * `observed: false`, and the stage after it has no start: the missing interval is charged to neither.
  * @param {Object} options
  * @param {{name: string, axis: string, hops: Object[]}} options.scenario
  * @param {number} options.hopIndex
  * @param {{issuedAt: number[], checkedAt: number[], landedAt: number[], frames: Object[], records: Object[], probe: Object, hidden: boolean[]}} options.chain Main-thread side
  * @param {Object[]} options.appRecords App-worker side, in the worker's own clock
  * @param {{offsetMs: number, uncertaintyMs: number}|null} options.clock
+ * @param {{viewId: string|null}|null} options.grid The grid the App-worker probes found (`seams.grid`): its view's id binds the landing to the scrolled grid
  * @param {number} options.settleMs
  * @returns {Object}
  */
-export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, settleMs}) => {
+export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, grid, settleMs}) => {
     const offset      = clock?.offsetMs ?? 0,
           uncertainty = clock?.uncertaintyMs ?? 0,
           issueAt     = chain.issuedAt[hopIndex],
           checkedAt   = chain.checkedAt[hopIndex],
           landedAt    = chain.landedAt[hopIndex],
           tailEnd     = landedAt + settleMs + 50,
-          frames      = chain.frames,
-          notes       = [];
+          frames      = chain.frames;
 
     const shift = record => {
         const out = {...record};
@@ -639,26 +642,39 @@ export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, set
               return index === null || frameIssue === null ? null : index - frameIssue
           };
 
-    /* ---- the critical path: walk back from the apply that made the hop land ---- */
-    const landing = pick(main, 'apply').filter(record => record.t1 <= landedAt + EPSILON).at(-1),
-          recv    = landing && pick(main, 'recv').find(record => record.action === 'updateVdom' && record.id === landing.replyId),
-          render  = landing && pick(main, 'render').find(record => record.t0 <= landing.t0 + EPSILON && landing.t1 <= record.t1 + EPSILON),
+    /* ---- flights: every update batch the App worker posted, followed by message id to the apply that showed it on the main thread ---- */
+    const links = pick(app, 'post').map(post => {
+        const recv  = pick(main, 'recv').find(record => record.action === 'updateVdom' && record.id === post.msgId),
+              batch = pick(app, 'batch').find(record => record.seq === post.batch);
+
+        return {
+            post, recv, batch,
+            applied: recv && pick(main, 'apply').find(record => record.replyId === recv.id),
+            exec   : batch && pick(app, 'exec').filter(record => record.t0 <= batch.t0 + EPSILON && batch.roots.includes(record.id)).at(-1)
+        }
+    });
+
+    /* ---- the critical path: walk back from the apply of the grid view's own flight that made the hop land ---- */
+    // A flight the grid view did not run is never the landing, however late it applies; with none left the hop has no landing
+    const {applied: landing, recv, post, batch, exec} = links
+        .filter(link => grid?.viewId && link.exec?.id === grid.viewId && link.applied?.t1 <= landedAt + EPSILON)
+        .sort((a, b) => a.applied.t0 - b.applied.t0)
+        .at(-1) ?? {};
+
+    const render  = landing && pick(main, 'render').find(record => record.t0 <= landing.t0 + EPSILON && landing.t1 <= record.t1 + EPSILON),
           rafReq  = recv && render && pick(main, 'rafReq').find(record => record.t >= recv.t - EPSILON && record.t <= render.t0),
-          post    = recv && pick(app, 'post').find(record => record.msgId === recv.id),
-          batch   = post && pick(app, 'batch').find(record => record.seq === post.batch),
-          exec    = batch && pick(app, 'exec').filter(record => record.t0 <= batch.t0 + EPSILON && batch.roots.includes(record.id)).at(-1),
-          payload = exec && pick(app, 'payload').find(record => record.t0 >= exec.t0 - EPSILON && record.t1 <= batch.t0 + EPSILON),
-          sync    = exec && pick(app, 'sync').filter(record => record.tUpdate !== null && record.tUpdate <= exec.t0 + EPSILON).at(-1);
+          payload = exec && pick(app, 'payload').find(record => record.id === exec.id && record.t0 >= exec.t0 - EPSILON && record.t1 <= batch.t0 + EPSILON),
+          sync    = exec && pick(app, 'sync').filter(record => record.id === exec.id && record.tUpdate !== null && record.tUpdate <= exec.t0 + EPSILON).at(-1);
 
     let domEvent, firstSync;
 
     if (sync) {
         if (sync.via === 'inline') {
-            domEvent = pick(app, 'domEvent').find(record => record.t0 <= sync.t0 + EPSILON && sync.t1 <= record.t1 + EPSILON)
+            domEvent = pick(app, 'domEvent').find(record => record.eventName === 'scroll' && record.t0 <= sync.t0 + EPSILON && sync.t1 <= record.t1 + EPSILON)
         } else {
             // A throttled sync runs from a timer: the request that armed it came from the inline sync before it
-            firstSync = pick(app, 'sync').filter(record => record.via === 'inline' && record.t1 <= sync.t0).at(-1);
-            domEvent  = firstSync && pick(app, 'domEvent').find(record => record.t0 <= firstSync.t0 + EPSILON && firstSync.t1 <= record.t1 + EPSILON)
+            firstSync = pick(app, 'sync').filter(record => record.id === sync.id && record.via === 'inline' && record.t1 <= sync.t0).at(-1);
+            domEvent  = firstSync && pick(app, 'domEvent').find(record => record.eventName === 'scroll' && record.t0 <= firstSync.t0 + EPSILON && firstSync.t1 <= record.t1 + EPSILON)
         }
     }
 
@@ -701,51 +717,44 @@ export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, set
         ['landingCheck',     'main',    'harness', 'main', landedAt]
     ];
 
+    // A stage without an end stamp is unobserved, and the stage after it has no start: nothing charges the stamps in between to a stage that did not take them
     const stages = [];
     let previous = issueAt;
 
     for (const [key, lane, kind, endsIn, end, detail] of markers) {
-        if (typeof end !== 'number') {
-            notes.push(`stage "${key}" has no end stamp: its probe saw nothing to link`);
-            continue
-        }
+        const observed = typeof end === 'number';
 
         stages.push({
-            key, lane, kind,
+            key, lane, kind, observed,
             start     : rel(previous),
             end       : rel(end),
-            durationMs: round(end - previous),
-            frame     : relFrame(end, endsIn === 'main'),
-            ...(detail ? {detail} : {})
+            durationMs: observed && previous !== null ? round(end - previous) : null,
+            frame     : observed ? relFrame(end, endsIn === 'main') : null,
+            ...(detail && observed ? {detail} : {})
         });
-        previous = end
+        previous = observed ? end : null
     }
 
-    if (!landing) notes.push('no apply landed before the landing check: the critical path is empty');
+    // Without a landing every stage derived from it is unobserved, so that one reason says it all
+    const incomplete = landing
+        ? stages.filter(stage => !stage.observed).map(stage => `stage "${stage.key}" has no end stamp: its probe saw nothing to link`)
+        : [`no correlated grid landing: no apply of a flight run by the grid view (${grid?.viewId ?? 'id unknown'}) ended before the landing check`];
 
-    /* ---- flights: every update batch the App worker posted during the hop ---- */
-    const flights = pick(app, 'post').map((item, number) => {
-        const incoming = pick(main, 'recv').find(record => record.action === 'updateVdom' && record.id === item.msgId),
-              applied  = incoming && pick(main, 'apply').find(record => record.replyId === incoming.id),
-              batched  = pick(app, 'batch').find(record => record.seq === item.batch),
-              runner   = batched && pick(app, 'exec').filter(record => record.t0 <= batched.t0 + EPSILON && batched.roots.includes(record.id)).at(-1);
-
-        return {
-            number     : number + 1,
-            msgId      : item.msgId,
-            component  : runner?.cn ?? null,
-            componentId: runner?.id ?? batched?.roots?.[0] ?? null,
-            deltas     : item.deltas,
-            execStart  : rel(runner?.t0),
-            posted     : rel(item.t1),
-            reachedMain: rel(incoming?.t),
-            applied    : rel(applied?.t1),
-            appliedFrame: applied ? relFrame(applied.t0, true) : null,
-            acknowledged: rel(item.tAck),
-            phase      : applied && applied.t1 <= landedAt + EPSILON ? 'hop' : 'after landing',
-            landing    : applied === landing
-        }
-    });
+    const flights = links.map((link, number) => ({
+        number      : number + 1,
+        msgId       : link.post.msgId,
+        component   : link.exec?.cn ?? null,
+        componentId : link.exec?.id ?? link.batch?.roots?.[0] ?? null,
+        deltas      : link.post.deltas,
+        execStart   : rel(link.exec?.t0),
+        posted      : rel(link.post.t1),
+        reachedMain : rel(link.recv?.t),
+        applied     : rel(link.applied?.t1),
+        appliedFrame: link.applied ? relFrame(link.applied.t0, true) : null,
+        acknowledged: rel(link.post.tAck),
+        phase       : link.applied && link.applied.t1 <= landedAt + EPSILON ? 'hop' : 'after landing',
+        landing     : Boolean(landing) && link.applied === landing
+    }));
 
     /* ---- the frame floor: the scroll event opens frame S, and a reply cannot apply before S + 1 ---- */
     const scrollFrameIndex = scroll ? frameOf(frames, scroll.t, true) : null,
@@ -826,6 +835,8 @@ export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, set
         hopFrames     : appliedIndex !== null && frameIssue !== null ? appliedIndex - frameIssue : null,
         chainTvsMs    : chain.probe?.tvsMs ?? null,
         documentHidden: chain.hidden,
+        complete      : incomplete.length === 0,
+        incomplete,
         rafIntervalMs : {mean: round(intervals.reduce((sum, gap) => sum + gap, 0) / (intervals.length || 1)), median: round(sorted[Math.floor(sorted.length / 2)]), min: round(sorted[0]), max: round(sorted.at(-1)), frames: intervals.length},
         stages,
         frameFloor,
@@ -833,7 +844,6 @@ export const buildHopTrace = ({scenario, hopIndex, chain, appRecords, clock, set
         counts        : countsOf(main.filter(inHop), app.filter(inHop)),
         afterLanding  : countsOf(main.filter(record => !inHop(record)), app.filter(record => !inHop(record))),
         frames        : windowFrames,
-        notes,
         raw           : {main: relativize(main), app: relativize(app)}
     };
 };
@@ -853,7 +863,7 @@ export const formatHopTable = trace => {
     lines.push(`  ${pad('stage', 22)}${pad('lane', 9)}${pad('kind', 9)}${padL('start', 8)}${padL('end', 8)}${padL('ms', 8)}  frame`);
 
     for (const stage of trace.stages) {
-        lines.push(`  ${pad(stage.key, 22)}${pad(stage.lane, 9)}${pad(stage.kind, 9)}${padL(stage.start, 8)}${padL(stage.end, 8)}${padL(stage.durationMs, 8)}  ${frameName(stage.frame)}`)
+        lines.push(`  ${pad(stage.key, 22)}${pad(stage.lane, 9)}${pad(stage.kind, 9)}${padL(stage.start ?? '-', 8)}${padL(stage.end ?? '-', 8)}${padL(stage.durationMs ?? '-', 8)}  ${stage.observed ? frameName(stage.frame) : 'unobserved'}`)
     }
 
     const floor = trace.frameFloor;
@@ -868,8 +878,8 @@ export const formatHopTable = trace => {
         lines.push(`  flight ${flight.number} [${flight.phase}${flight.landing ? ', landing' : ''}]: ${flight.deltas} deltas, exec +${flight.execStart}, posted +${flight.posted}, applied +${flight.applied} (${frameName(flight.appliedFrame)}), acknowledged +${flight.acknowledged}`)
     }
 
-    for (const note of trace.notes) {
-        lines.push(`  note: ${note}`)
+    for (const reason of trace.incomplete) {
+        lines.push(`  INCOMPLETE: ${reason}`)
     }
 
     return lines.join('\n')
