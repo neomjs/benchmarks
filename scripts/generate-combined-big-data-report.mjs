@@ -10,6 +10,82 @@ const FRAMEWORK_DISPLAY_NAMES = {
 const BROWSERS = ['chromium', 'firefox', 'webkit'];
 const MODES = ['dev', 'prod'];
 
+function getReceiptPath() {
+    const receiptArg = process.argv.find(arg => arg.startsWith('--receipt='));
+    if (!receiptArg) return null;
+
+    const receiptPath = receiptArg.slice('--receipt='.length);
+    if (!receiptPath || path.isAbsolute(receiptPath) || path.normalize(receiptPath).split(path.sep).includes('..')) {
+        throw new Error('--receipt must be a non-empty repository-relative path without parent traversal');
+    }
+    return receiptPath;
+}
+
+function getLoadRange(receipt, framework) {
+    const samples = receipt.runs
+        ?.filter(run => run.framework === framework)
+        .map(run => run.loadBefore?.[0])
+        .filter(value => Number.isFinite(value));
+
+    if (!samples?.length) return undefined;
+    return `${Math.min(...samples).toFixed(2)}–${Math.max(...samples).toFixed(2)}`;
+}
+
+function getBenchmarkSystemInfoFromReceipt(receipt, receiptPath) {
+    const host = receipt.host ?? {};
+    const platform = {macOS: 'darwin', Linux: 'linux', Windows: 'win32'}[host.os];
+    const neoLoad = getLoadRange(receipt, 'neo');
+    const reactLoad = getLoadRange(receipt, 'react');
+    const loadAverages = neoLoad && reactLoad ? `Neo ${neoLoad}, AG Grid ${reactLoad}` : undefined;
+
+    return {
+        os: host.os,
+        osVersion: host.osVersion,
+        cpuModel: host.model,
+        cpuCores: host.cores,
+        totalMemory: host.totalMemoryGB,
+        nodeVersion: host.nodeVersion,
+        playwrightVersion: host.playwrightVersion,
+        platform: host.platform ?? platform,
+        arch: host.arch,
+        measurement: {
+            browser: host.browser,
+            loadAverages,
+            pairs: receipt.pairs,
+            neoUseVdomWorker: receipt.neoTopology?.configuredUseVdomWorker,
+            receipt: receiptPath
+        },
+        libraries: {
+            neo: receipt.neo,
+            react: receipt.react,
+            agGridCommunity: receipt.agGrid
+        },
+        browsers: {chrome: host.browser}
+    };
+}
+
+function getStatsFromReceipt(receipt) {
+    const results = {neo: {}, react: {}};
+
+    for (const run of receipt.runs ?? []) {
+        if (!Object.hasOwn(results, run.framework)) continue;
+
+        for (const test of run.tests ?? []) {
+            // Playwright's "expected" status means the test met its expected outcome.
+            if (test.status !== 'expected' || !test.project) continue;
+
+            for (const [metricName, value] of Object.entries(test.metrics ?? {})) {
+                if (!Number.isFinite(value)) continue;
+                results[run.framework][metricName] ??= {};
+                results[run.framework][metricName][test.project] ??= [];
+                results[run.framework][metricName][test.project].push(value);
+            }
+        }
+    }
+
+    return Object.fromEntries(FRAMEWORKS.map(framework => [framework, summarizeMetrics(results[framework])]));
+}
+
 function getStandardDeviation(arr) {
     if (arr.length < 2) return 0;
     const n = arr.length;
@@ -51,6 +127,10 @@ async function getStatsForFramework(framework) {
         return {};
     }
 
+    return summarizeMetrics(results);
+}
+
+function summarizeMetrics(results) {
     const stats = {};
     for (const metricName in results) {
         stats[metricName] = {};
@@ -295,17 +375,32 @@ function generateLibraryVersionsMarkdown(libraryInfo) {
 }
 
 async function generateCombinedReport() {
+    const explicitReceipt = process.argv.some(arg => arg.startsWith('--receipt='));
     try {
         const allStats = {};
-        for (const framework of FRAMEWORKS) {
-            allStats[framework] = await getStatsForFramework(framework);
+        let receipt;
+        const receiptPath = getReceiptPath();
+        if (receiptPath) {
+            receipt = await fs.readJson(receiptPath);
+            if (!Array.isArray(receipt.runs) || !receipt.runs.length) {
+                throw new Error('The benchmark receipt contains no runs');
+            }
+            Object.assign(allStats, getStatsFromReceipt(receipt));
+        } else {
+            for (const framework of FRAMEWORKS) {
+                allStats[framework] = await getStatsForFramework(framework);
+            }
         }
 
         let benchmarkSystemInfo = {};
-        try {
-            benchmarkSystemInfo = await fs.readJson('./benchmark-system-info.json');
-        } catch (e) {
-            console.warn('Could not load benchmark-system-info.json. System and browser info will be omitted.');
+        if (receiptPath) {
+            benchmarkSystemInfo = getBenchmarkSystemInfoFromReceipt(receipt, receiptPath);
+        } else {
+            try {
+                benchmarkSystemInfo = await fs.readJson('./benchmark-system-info.json');
+            } catch (e) {
+                console.warn('Could not load benchmark-system-info.json. System and browser info will be omitted.');
+            }
         }
 
         let finalReport = generateNarrativeReport(allStats, benchmarkSystemInfo.measurement);
@@ -335,6 +430,7 @@ async function generateCombinedReport() {
         console.log(`Benchmark report generated: ${OUTPUT_FILE}`);
     } catch (error) {
         console.error('Failed to generate combined report:', error);
+        if (explicitReceipt) process.exitCode = 1;
     }
 }
 
