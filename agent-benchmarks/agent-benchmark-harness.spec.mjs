@@ -13,10 +13,14 @@ import {
     summarizeManifests
 } from '../scripts/generate-agent-benchmark-summary.mjs';
 import {
+    ARM_DECLARATIONS,
     ARMS,
+    BUILD_TASK,
+    TASK_DECLARATIONS,
     adaptTranscriptEntry,
     allocateFreePort,
     buildAgentSpawnSpec,
+    buildArmPrompt,
     buildCleanRoomChildEnv,
     buildRunManifest,
     classifyToolCall,
@@ -222,37 +226,21 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
     test('all three arm workspaces carry isolated starter trees, launchable MCP servers, and serving dev servers', async () => {
         test.setTimeout(120000);
 
-        expect(ARMS).toEqual([
-            'arm-a-react-ag-grid-mcp',
-            'arm-b-neo-kb-only',
-            'arm-c-neo-kb-neural-link'
-        ]);
-
         const armADir = path.join(ROOT_DIR, 'agent-benchmarks/arms/arm-a-react-ag-grid-mcp'),
               armBDir = path.join(ROOT_DIR, 'agent-benchmarks/arms/arm-b-neo-kb-only'),
               armCDir = path.join(ROOT_DIR, 'agent-benchmarks/arms/arm-c-neo-kb-neural-link');
 
-        const armAMcp    = await fs.readJson(path.join(armADir, '.mcp.json')),
-              armBMcp    = await fs.readJson(path.join(armBDir, '.mcp.json')),
-              armCMcp    = await fs.readJson(path.join(armCDir, '.mcp.json')),
-              armAGemini = await fs.readJson(path.join(armADir, '.gemini/settings.json')),
-              armBGemini = await fs.readJson(path.join(armBDir, '.gemini/settings.json')),
-              armCGemini = await fs.readJson(path.join(armCDir, '.gemini/settings.json'));
+        // Every declared arm's starter folder carries what its declaration names: the dev-server script and the Neural Link app config
+        for (const arm of ARMS) {
+            const {app, neuralLink} = ARM_DECLARATIONS[arm],
+                  armDir            = path.join(ROOT_DIR, 'agent-benchmarks/arms', arm),
+                  armScripts        = (await fs.readJson(path.join(armDir, 'package.json'))).scripts;
 
-        expect(Object.keys(armAMcp.mcpServers)).toEqual(['ag-mcp']);
-        expect(Object.keys(armBMcp.mcpServers)).toEqual([]);
-        expect(Object.keys(armCMcp.mcpServers)).toEqual(['neural-link']);
-
-        expect(armAGemini.context.fileName).toEqual(['AGENTS.md', 'GEMINI.md']);
-        expect(armBGemini.context.fileName).toEqual(['AGENTS.md', 'GEMINI.md']);
-        expect(armCGemini.context.fileName).toEqual(['AGENTS.md', 'GEMINI.md']);
-        expect(armAGemini.mcp.allowed).toEqual(['ag-mcp']);
-        expect(armBGemini.admin).toBeUndefined();
-        expect(armBGemini.mcp.allowed).toEqual([]);
-        expect(armCGemini.mcp.allowed).toEqual(['neural-link']);
-        expect(Object.keys(armAGemini.mcpServers)).toEqual(['ag-mcp']);
-        expect(Object.keys(armBGemini.mcpServers)).toEqual([]);
-        expect(Object.keys(armCGemini.mcpServers)).toEqual(['neural-link']);
+            expect(armScripts[app.startScript], `${arm} has no "${app.startScript}" script`).toBeTruthy();
+            if (neuralLink) {
+                expect(await fs.pathExists(path.join(armDir, neuralLink.neoConfigPath)), `${arm} has no ${neuralLink.neoConfigPath}`).toBe(true);
+            }
+        }
 
         const armBPkg = await fs.readJson(path.join(armBDir, 'package.json')),
               armCPkg = await fs.readJson(path.join(armCDir, 'package.json'));
@@ -280,20 +268,15 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(armBNeoConfig.useAiClient).toBe(false);
         expect(armCNeoConfig.useAiClient).toBe('development');
 
-        // Verify every configured MCP server starts and answers JSON-RPC initialize over stdio
-        const agMcpInit = await probeMcpInitialize({
-            command: armAMcp.mcpServers['ag-mcp'].command,
-            args   : armAMcp.mcpServers['ag-mcp'].args,
-            cwd    : armADir
-        });
-        expect(agMcpInit.result?.serverInfo?.name).toBe('ag-grid-mcp');
+        // Verify every declared MCP server starts and answers JSON-RPC initialize over stdio, under the name its package reports
+        const mcpServerInfoNames = {'ag-mcp': 'ag-grid-mcp', 'neural-link': 'neo-neural-link'};
 
-        const nlMcpInit = await probeMcpInitialize({
-            command: armCMcp.mcpServers['neural-link'].command,
-            args   : armCMcp.mcpServers['neural-link'].args,
-            cwd    : armCDir
-        });
-        expect(nlMcpInit.result?.serverInfo?.name).toBe('neo-neural-link');
+        for (const arm of ARMS) {
+            for (const [serverName, {command, args}] of Object.entries(ARM_DECLARATIONS[arm].mcpServers)) {
+                const init = await probeMcpInitialize({command, args, cwd: path.join(ROOT_DIR, 'agent-benchmarks/arms', arm)});
+                expect(init.result?.serverInfo?.name, `${arm} ${serverName}`).toBe(mcpServerInfoNames[serverName]);
+            }
+        }
 
         // Verify all three arm starter workspaces boot their dev servers and serve 200 OK
         await verifyArmDevServerAnswers({
@@ -328,6 +311,69 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             });
         } finally {
             await fs.remove(sharedNeo14SeedDir);
+        }
+    });
+
+    test('every declared arm loads exactly its declared MCP servers in Claude Code, Codex CLI, and Gemini CLI, and commits no harness MCP file', async () => {
+        const armsDir          = path.join(ROOT_DIR, 'agent-benchmarks/arms'),
+              codexServerNames = toml => [...new Set(
+                  [...toml.matchAll(/^\[mcp_servers\.("[^"]+"|[\w-]+)(?:\.env)?\]$/gm)].map(([, key]) => key.startsWith('"') ? JSON.parse(key) : key)
+              )];
+
+        // The declaration table and the starter folders agree on which arms exist
+        expect([...ARMS]).toEqual(Object.keys(ARM_DECLARATIONS));
+        expect((await fs.readdir(armsDir, {withFileTypes: true})).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()).toEqual([...ARMS].sort());
+
+        for (const arm of ARMS) {
+            const {mcpServers, neuralLink} = ARM_DECLARATIONS[arm],
+                  declared                 = Object.keys(mcpServers);
+
+            // A server takes the Neural Link bridge port exactly when its arm declares a bridge
+            expect(Object.values(mcpServers).some(({portEnv}) => portEnv), `${arm} bridge`).toBe(neuralLink !== null);
+
+            // An arm declares its servers once: staging generates the three harness files, so the arm folder commits none of them
+            for (const harnessFile of ['.mcp.json', '.codex/config.toml', '.gemini/settings.json']) {
+                expect(await fs.pathExists(path.join(armsDir, arm, harnessFile)), `${arm} commits ${harnessFile}`).toBe(false);
+            }
+
+            const staged      = await stageArmWorkspace({arm, installDeps: false}),
+                  descriptors = expectedArmMcpDescriptors(arm, {nlPort: staged.nlPort});
+
+            try {
+                expect(expectedArmMcpServers(arm)).toEqual(declared);
+                expect(Object.keys(descriptors)).toEqual(declared);
+
+                // Claude Code: `--strict-mcp-config` loads the servers of the one `--mcp-config` file and nothing else
+                const claudeArgs = buildAgentSpawnSpec({arm, harness: 'claude-code', prompt: 'p'}).spawnArgs,
+                      claudeMcp  = await fs.readJson(path.join(staged.armDir, '.mcp.json'));
+                expect(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]).toBe('./.mcp.json');
+                expect(claudeArgs).toContain('--strict-mcp-config');
+                expect(Object.keys(claudeMcp.mcpServers)).toEqual(declared);
+
+                // Codex CLI: the `[mcp_servers]` tables of the project config, next to the launch descriptors its preflight verifies
+                const codexToml = await fs.readFile(path.join(staged.armDir, '.codex/config.toml'), 'utf8');
+                expect(codexServerNames(codexToml)).toEqual(declared);
+
+                // Gemini CLI: `mcp.allowed`, the servers of the settings, and the `--allowed-mcp-server-names` flag
+                const geminiArgs     = buildAgentSpawnSpec({arm, harness: 'gemini', prompt: 'p'}).spawnArgs,
+                      geminiSettings = await fs.readJson(path.join(staged.armDir, '.gemini/settings.json'));
+                expect(geminiSettings.mcp.allowed).toEqual(declared);
+                expect(Object.keys(geminiSettings.mcpServers)).toEqual(declared);
+                expect(geminiArgs[geminiArgs.indexOf('--allowed-mcp-server-names') + 1].split(',')).toEqual(declared.length > 0 ? declared : ['__none__']);
+
+                // The non-MCP settings the generated Gemini file carries
+                expect(geminiSettings.context.fileName).toEqual(['AGENTS.md', 'GEMINI.md']);
+                expect(geminiSettings.admin).toBeUndefined();
+
+                // Claude Code and Gemini CLI launch each server exactly as the descriptor says: command, args, and the staged bridge port
+                for (const [serverName, {command, args, env}] of Object.entries(descriptors)) {
+                    const launch = {command, args, ...(Object.keys(env).length > 0 ? {env} : {})};
+                    expect(claudeMcp.mcpServers[serverName], `${arm} ${serverName} in .mcp.json`).toEqual(launch);
+                    expect(geminiSettings.mcpServers[serverName], `${arm} ${serverName} in Gemini settings`).toEqual({...launch, trust: true});
+                }
+            } finally {
+                await fs.remove(staged.stageRoot);
+            }
         }
     });
 
@@ -797,7 +843,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
     test('PROMPT.md verification section aligns with runAgentBenchmark.mjs --verify-arm across all three arms', async () => {
         const promptMd = await fs.readFile(
-            path.join(ROOT_DIR, 'agent-benchmarks/tasks/grid-100k-multi-window/PROMPT.md'),
+            path.join(ROOT_DIR, TASK_DECLARATIONS[BUILD_TASK].promptPath),
             'utf8'
         );
 
@@ -805,11 +851,20 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(promptMd).not.toContain('npx playwright test agent-benchmarks/tasks/');
 
         for (const arm of ARMS) {
-            const agentsMd = await fs.readFile(
-                path.join(ROOT_DIR, 'agent-benchmarks/arms', arm, 'AGENTS.md'),
-                'utf8'
+            const {app, task} = ARM_DECLARATIONS[arm],
+                  agentsMd    = await fs.readFile(
+                      path.join(ROOT_DIR, 'agent-benchmarks/arms', arm, 'AGENTS.md'),
+                      'utf8'
+                  );
+
+            // The arm's `AGENTS.md` verifies against the origin its declaration names, the one a staged copy rewrites to the allocated port
+            expect(agentsMd).toContain(`node ../../runner/runAgentBenchmark.mjs --verify-arm ${arm} --url http://localhost:${app.defaultPort}${app.urlPath}`);
+
+            // The task's acceptance suite exists, and the agent's prompt, derived from the declaration, stays byte-identical
+            expect(await fs.pathExists(path.join(ROOT_DIR, TASK_DECLARATIONS[task].verifySpec))).toBe(true);
+            expect(buildArmPrompt(arm)).toBe(
+                'Read AGENTS.md and ../../tasks/grid-100k-multi-window/PROMPT.md first, then implement all requirements in this workspace, start the dev server in the background, verify in the running app, and run the benchmark verification command from AGENTS.md until all assertions pass (exit code 0).'
             );
-            expect(agentsMd).toContain(`node ../../runner/runAgentBenchmark.mjs --verify-arm ${arm} --url http://localhost:`);
         }
     });
 
@@ -871,6 +926,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         try {
             expect(stagedC.appPort).toBe(customAppPortC);
             expect(stagedC.nlPort).toBe(customNlPortC);
+            expect(stagedC.nlEnv).toEqual({NEO_NL_PORT: String(customNlPortC)});
             expect(stagedC.appUrl).toBe(`http://localhost:${customAppPortC}/apps/gridbench/index.html`);
 
             const stagedMcp       = await fs.readJson(path.join(stagedC.armDir, '.mcp.json')),
@@ -904,6 +960,8 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
         try {
             expect(stagedA.nlPort).toBeNull();
+            expect(stagedA.nlEnv).toEqual({});
+            expect(stagedA.appUrl).toBe(`http://localhost:${customAppPortA}`);
             const stagedAPkg      = await fs.readJson(path.join(stagedA.armDir, 'package.json')),
                   stagedAAgentsMd = await fs.readFile(path.join(stagedA.armDir, 'AGENTS.md'), 'utf8');
 
@@ -1385,28 +1443,34 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             }
         }, {spaces: 2});
 
-        // Counterexample controls:
-        // 1. File-based `admin.mcp.enabled: false` is ignored by Gemini CLI v0.38.1 (`mcpEnabled === true`), so without clean-room isolation system/user MCP servers leak
-        const unisolatedArmC = await resolveEffectiveGeminiMcpConfig({
-            armDir: path.join(ROOT_DIR, 'agent-benchmarks/arms/arm-c-neo-kb-neural-link'),
-            env   : {HOME: poisonHome, GEMINI_CLI_SYSTEM_SETTINGS_PATH: poisonSysSettings}
-        });
-        expect(unisolatedArmC.mcpEnabled).toBe(true);
-        expect(unisolatedArmC.effectiveMcpServers['neural-link'].env.NEO_NL_PORT).toBe('2222');
+        // Counterexample controls, on an Arm C workspace staged without the clean-room child environment (its Gemini settings are generated at staging):
+        const unisolatedStageC = await stageArmWorkspace({arm: 'arm-c-neo-kb-neural-link', installDeps: false});
 
-        // 2. Inside `--sandbox`, if host `SANDBOX_ENV` / `SANDBOX_MOUNTS` passthrough is retained or staged paths are not forwarded, inner CLI sees poisoned system/port
-        const unisolatedSandboxArmC = await resolveEffectiveGeminiMcpConfig({
-            armDir                            : path.join(ROOT_DIR, 'agent-benchmarks/arms/arm-c-neo-kb-neural-link'),
-            env                               : {
-                HOME          : poisonHome,
-                SANDBOX_MOUNTS: `${poisonDir}:${poisonDir}:ro`,
-                SANDBOX_ENV   : `GEMINI_CLI_SYSTEM_SETTINGS_PATH=${poisonSysSettings},NEO_NL_PORT=9999`
-            },
-            sandbox                           : true,
-            containerDefaultSystemSettingsPath: poisonContainerSysSettings
-        });
-        expect(unisolatedSandboxArmC.effectiveMcpServers['neural-link'].env.NEO_NL_PORT).toBe('2222');
-        expect(unisolatedSandboxArmC.effectiveEnv.NEO_NL_PORT).toBe('9999');
+        try {
+            // 1. File-based `admin.mcp.enabled: false` is ignored by Gemini CLI v0.38.1 (`mcpEnabled === true`), so without clean-room isolation system/user MCP servers leak
+            const unisolatedArmC = await resolveEffectiveGeminiMcpConfig({
+                armDir: unisolatedStageC.armDir,
+                env   : {HOME: poisonHome, GEMINI_CLI_SYSTEM_SETTINGS_PATH: poisonSysSettings}
+            });
+            expect(unisolatedArmC.mcpEnabled).toBe(true);
+            expect(unisolatedArmC.effectiveMcpServers['neural-link'].env.NEO_NL_PORT).toBe('2222');
+
+            // 2. Inside `--sandbox`, if host `SANDBOX_ENV` / `SANDBOX_MOUNTS` passthrough is retained or staged paths are not forwarded, inner CLI sees poisoned system/port
+            const unisolatedSandboxArmC = await resolveEffectiveGeminiMcpConfig({
+                armDir                            : unisolatedStageC.armDir,
+                env                               : {
+                    HOME          : poisonHome,
+                    SANDBOX_MOUNTS: `${poisonDir}:${poisonDir}:ro`,
+                    SANDBOX_ENV   : `GEMINI_CLI_SYSTEM_SETTINGS_PATH=${poisonSysSettings},NEO_NL_PORT=9999`
+                },
+                sandbox                           : true,
+                containerDefaultSystemSettingsPath: poisonContainerSysSettings
+            });
+            expect(unisolatedSandboxArmC.effectiveMcpServers['neural-link'].env.NEO_NL_PORT).toBe('2222');
+            expect(unisolatedSandboxArmC.effectiveEnv.NEO_NL_PORT).toBe('9999');
+        } finally {
+            await fs.remove(unisolatedStageC.stageRoot);
+        }
 
         process.env.HOME = poisonHome;
         let isoA = null, isoB = null, isoC = null;
@@ -1599,6 +1663,14 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(expectedArmMcpDescriptors('arm-c-neo-kb-neural-link', {nlPort: 18081})).toEqual({
             'neural-link': {type: 'stdio', command: 'npx', args: ['-y', 'neo-neural-link'], env: {NEO_NL_PORT: '18081'}}
         });
+        expect(expectedArmMcpDescriptors('arm-c-neo-kb-neural-link')['neural-link'].env).toEqual({});
+
+        // An arm that is not declared is rejected, including names `Object.prototype` would answer
+        for (const undeclared of ['arm-z-undeclared', 'constructor']) {
+            expect(() => expectedArmMcpServers(undeclared)).toThrow(`Unknown benchmark arm: ${undeclared}. Expected one of: ${ARMS.join(', ')}`);
+            expect(() => expectedArmMcpDescriptors(undeclared)).toThrow(/Unknown benchmark arm/);
+            await expect(stageArmWorkspace({arm: undeclared, installDeps: false})).rejects.toThrow(/Unknown benchmark arm/);
+        }
 
         // 1. Credential redaction covers env assignments, Bearer/Basic headers, JSON keys, URL basic auth, API token prefixes, and recursive JSONL objects
         const rawSecretDiag = [
@@ -1870,12 +1942,10 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             );
             const cliPreflight = JSON.parse(cliPreflightRaw);
             expect(cliPreflight.ok).toBe(true);
-            expect(cliPreflight.arms.map(a => [a.arm, a.observed])).toEqual([
-                ['arm-a-react-ag-grid-mcp', ['ag-mcp']],
-                ['arm-b-neo-kb-only', []],
-                ['arm-c-neo-kb-neural-link', ['neural-link']]
-            ]);
-            expect(cliPreflight.arms[2].nlPort).toBeTruthy();
+            expect(cliPreflight.arms.map(a => [a.arm, a.observed])).toEqual(ARMS.map(arm => [arm, expectedArmMcpServers(arm)]));
+            for (const {arm, nlPort} of cliPreflight.arms) {
+                expect(Boolean(nlPort), `${arm} staged Neural Link port`).toBe(ARM_DECLARATIONS[arm].neuralLink !== null);
+            }
             expect(await fs.pathExists(execLogPath)).toBe(false);
 
             // RA-2: Cross-harness auth isolation (`claude-code` gets neither; `gemini` gets only Gemini creds; `codex` gets only Codex `auth.json` after preflight, and `keepStage: true` cleans credentials on exit)

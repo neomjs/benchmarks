@@ -13,20 +13,152 @@ const __dirname  = path.dirname(__filename);
 const ROOT_DIR   = path.resolve(__dirname, '../..');
 
 /**
- * @summary Canonical list of the three coding-agent benchmark arms.
- * @type {ReadonlyArray<String>}
- */
-export const ARMS = Object.freeze([
-    'arm-a-react-ag-grid-mcp',
-    'arm-b-neo-kb-only',
-    'arm-c-neo-kb-neural-link'
-]);
-
-/**
- * @summary The build task every arm runs, as named in run manifests.
+ * @summary The task every arm runs, as named in run manifests and comparison reports.
  * @type {String}
  */
 export const BUILD_TASK = 'grid-100k-multi-window';
+
+/**
+ * @summary Deep-freezes a plain declaration tree, so the arm and task tables stay constant at runtime.
+ * @param {*} value
+ * @returns {*} The same value, frozen
+ */
+function deepFreeze(value) {
+    if (value && typeof value === 'object') {
+        Object.values(value).forEach(child => deepFreeze(child));
+        Object.freeze(value);
+    }
+    return value;
+}
+
+/**
+ * @summary One benchmark task. Both paths are relative to the repository root.
+ * @typedef {Object} TaskDeclaration
+ * @property {String} promptPath The specification the agent reads first
+ * @property {String} verifySpec The Playwright acceptance suite `--verify-arm` runs
+ */
+
+/**
+ * @summary The benchmark tasks, one declaration each; every task-specific path the runner uses derives from this table.
+ * @type {Readonly<Object<String, TaskDeclaration>>}
+ */
+export const TASK_DECLARATIONS = deepFreeze({
+    [BUILD_TASK]: {
+        promptPath: 'agent-benchmarks/tasks/grid-100k-multi-window/PROMPT.md',
+        verifySpec: 'agent-benchmarks/tasks/grid-100k-multi-window/verify.spec.mjs'
+    }
+});
+
+/**
+ * @summary How an arm's dev server is started and reached.
+ * @typedef {Object} AppDeclaration
+ * @property {Number} defaultPort The port the committed `package.json` and `AGENTS.md` name
+ * @property {String} startScript The `package.json` script that serves the app
+ * @property {String} startCommand The command line of that script on an allocated port (`{port}` is replaced)
+ * @property {String} urlPath The path of the app on that origin
+ */
+
+/**
+ * @summary One benchmark arm. Every arm-specific behaviour of the runner derives from this declaration.
+ * @typedef {Object} ArmDeclaration
+ * @property {String} summary What the arm isolates; also heads the generated Codex config of an arm without MCP servers
+ * @property {String} task The task the arm runs, a key of {@link TASK_DECLARATIONS}
+ * @property {String} transcriptFlag The CLI flag that names the arm's transcript when a report is aggregated
+ * @property {Object<String, {command: String, args: String[], portEnv?: String}>} mcpServers The stdio MCP servers the arm may load,
+ *   by name. A server with `portEnv` receives the allocated Neural Link bridge port in that environment variable. Staging renders
+ *   `.mcp.json` (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from this map,
+ *   so an arm folder commits none of them.
+ * @property {AppDeclaration} app The dev server
+ * @property {{defaultPort: Number, neoConfigPath: String}|null} neuralLink `null` for an arm without the Neural Link bridge,
+ *   else the bridge's default port and the app's `neo-config.json` (relative to the arm folder) whose `neuralLinkUrl` staging
+ *   points at the allocated port.
+ */
+
+/**
+ * @summary The dev server of a Neo.mjs starter workspace: the `neo.mjs` file server, serving the `gridbench` app.
+ * @type {AppDeclaration}
+ */
+const NEO_FILE_SERVER_APP = {
+    defaultPort : 8080,
+    startScript : 'server-start:headless',
+    startCommand: 'node ./node_modules/neo.mjs/buildScripts/util/fileServer.mjs --no-open --port {port}',
+    urlPath     : '/apps/gridbench/index.html'
+};
+
+/**
+ * @summary The coding-agent benchmark arms, one declaration each. Adding an arm is one entry here plus its starter workspace
+ * folder `agent-benchmarks/arms/<arm>/`.
+ * @type {Readonly<Object<String, ArmDeclaration>>}
+ */
+export const ARM_DECLARATIONS = deepFreeze({
+    'arm-a-react-ag-grid-mcp': {
+        summary       : 'Arm A (react-ag-grid-mcp): React and AG Grid with the vendor documentation MCP server',
+        task          : BUILD_TASK,
+        transcriptFlag: '--arm-a-transcript',
+        mcpServers    : {
+            'ag-mcp': {command: 'npx', args: ['-y', 'ag-mcp']}
+        },
+        app: {
+            defaultPort : 5174,
+            startScript : 'dev',
+            startCommand: 'vite --port {port}',
+            urlPath     : ''
+        },
+        neuralLink: null
+    },
+    'arm-b-neo-kb-only': {
+        summary       : 'Arm B (neo-kb-only): static documentation + neo-agent-skills control',
+        task          : BUILD_TASK,
+        transcriptFlag: '--arm-b-transcript',
+        mcpServers    : {},
+        app           : NEO_FILE_SERVER_APP,
+        neuralLink    : null
+    },
+    'arm-c-neo-kb-neural-link': {
+        summary       : 'Arm C (neo-kb-neural-link): Neo.mjs with live runtime inspection through the Neural Link',
+        task          : BUILD_TASK,
+        transcriptFlag: '--arm-c-transcript',
+        mcpServers    : {
+            'neural-link': {command: 'npx', args: ['-y', 'neo-neural-link'], portEnv: 'NEO_NL_PORT'}
+        },
+        app       : NEO_FILE_SERVER_APP,
+        neuralLink: {defaultPort: 18081, neoConfigPath: 'apps/gridbench/neo-config.json'}
+    }
+});
+
+/**
+ * @summary Canonical list of the coding-agent benchmark arms, in declaration order.
+ * @type {ReadonlyArray<String>}
+ */
+export const ARMS = Object.freeze(Object.keys(ARM_DECLARATIONS));
+
+/**
+ * @summary Returns the declaration of a benchmark arm and rejects an arm that is not declared.
+ * @param {String} arm
+ * @returns {ArmDeclaration} The arm's entry in {@link ARM_DECLARATIONS}
+ */
+function getArmDeclaration(arm) {
+    if (!Object.hasOwn(ARM_DECLARATIONS, arm)) {
+        throw new Error(`Unknown benchmark arm: ${arm}. Expected one of: ${ARMS.join(', ')}`);
+    }
+    return ARM_DECLARATIONS[arm];
+}
+
+/**
+ * @summary Resolves the MCP servers an arm declares into launch descriptors, handing the Neural Link bridge port
+ * to every server that declares a `portEnv`.
+ * @param {String} arm
+ * @param {Number|String|null} [nlPort=null]
+ * @returns {Array<{name: String, command: String, args: String[], env: Object<String, String>}>}
+ */
+function resolveArmMcpServers(arm, nlPort = null) {
+    return Object.entries(getArmDeclaration(arm).mcpServers).map(([name, {command, args, portEnv}]) => ({
+        name,
+        command,
+        args: [...args],
+        env : portEnv && nlPort !== null && nlPort !== undefined ? {[portEnv]: String(nlPort)} : {}
+    }));
+}
 
 /**
  * @summary Returns the exact ordered list of MCP server names expected for a benchmark arm.
@@ -34,10 +166,7 @@ export const BUILD_TASK = 'grid-100k-multi-window';
  * @returns {String[]}
  */
 export function expectedArmMcpServers(arm) {
-    if (arm === 'arm-a-react-ag-grid-mcp')  return ['ag-mcp'];
-    if (arm === 'arm-b-neo-kb-only')        return [];
-    if (arm === 'arm-c-neo-kb-neural-link') return ['neural-link'];
-    throw new Error(`Unknown benchmark arm: ${arm}. Expected one of: ${ARMS.join(', ')}`);
+    return Object.keys(getArmDeclaration(arm).mcpServers);
 }
 
 /**
@@ -48,30 +177,63 @@ export function expectedArmMcpServers(arm) {
  * @returns {Object<String, {type: String, command: String, args: String[], env: Object<String, String>}>}
  */
 export function expectedArmMcpDescriptors(arm, {nlPort = null} = {}) {
-    if (arm === 'arm-a-react-ag-grid-mcp') {
-        return {
-            'ag-mcp': {
-                type   : 'stdio',
-                command: 'npx',
-                args   : ['-y', 'ag-mcp'],
-                env    : {}
-            }
-        };
-    }
-    if (arm === 'arm-b-neo-kb-only') {
-        return {};
-    }
-    if (arm === 'arm-c-neo-kb-neural-link') {
-        return {
-            'neural-link': {
-                type   : 'stdio',
-                command: 'npx',
-                args   : ['-y', 'neo-neural-link'],
-                env    : nlPort !== null && nlPort !== undefined ? {NEO_NL_PORT: String(nlPort)} : {}
-            }
-        };
-    }
-    throw new Error(`Unknown benchmark arm: ${arm}. Expected one of: ${ARMS.join(', ')}`);
+    return Object.fromEntries(
+        resolveArmMcpServers(arm, nlPort).map(({name, command, args, env}) => [name, {type: 'stdio', command, args, env}])
+    );
+}
+
+/**
+ * @summary Renders the three harness MCP configurations of an arm from its declared servers, keyed by their path in the arm folder:
+ * `.mcp.json` (Claude Code, loaded with `--mcp-config ./.mcp.json --strict-mcp-config`), `.codex/config.toml` (Codex CLI)
+ * and `.gemini/settings.json` (Gemini CLI). Each file loads exactly the declared servers and nothing else.
+ * @param {String} arm
+ * @param {Object} [options]
+ * @param {Number|String|null} [options.nlPort=null] The allocated Neural Link bridge port
+ * @returns {Object<String, String>}
+ */
+function renderArmMcpConfigs(arm, {nlPort = null} = {}) {
+    const {summary}  = getArmDeclaration(arm),
+          servers    = resolveArmMcpServers(arm, nlPort),
+          json       = value => JSON.stringify(value, null, 4) + '\n',
+          launchOf   = ({command, args, env}, extras = {}) => ({command, args, ...extras, ...(Object.keys(env).length > 0 ? {env} : {})}),
+          tomlKey    = key => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key),
+          codexTable = ({name, command, args, env}) => [
+              `[mcp_servers.${tomlKey(name)}]`,
+              `command = ${JSON.stringify(command)}`,
+              `args    = [${args.map(arg => JSON.stringify(arg)).join(', ')}]`,
+              ...(Object.keys(env).length > 0 ? [
+                  '',
+                  `[mcp_servers.${tomlKey(name)}.env]`,
+                  ...Object.entries(env).map(([key, value]) => `${tomlKey(key)} = ${JSON.stringify(value)}`)
+              ] : [])
+          ].join('\n') + '\n';
+
+    return {
+        '.mcp.json': json({
+            mcpServers: Object.fromEntries(servers.map(server => [server.name, launchOf(server)]))
+        }),
+        '.codex/config.toml': servers.length > 0
+            ? servers.map(codexTable).join('\n')
+            : `# ${summary} (no MCP servers enabled).\n[mcp_servers]\n`,
+        '.gemini/settings.json': json({
+            context   : {fileName: ['AGENTS.md', 'GEMINI.md']},
+            mcp       : {allowed: servers.map(server => server.name)},
+            mcpServers: Object.fromEntries(servers.map(server => [server.name, launchOf(server, {trust: true})]))
+        })
+    };
+}
+
+/**
+ * @summary Builds the prompt an arm's agent receives: read the arm's `AGENTS.md` and the task specification, implement, and verify.
+ * The specification path is relative to the arm folder the agent starts in.
+ * @param {String} arm
+ * @returns {String}
+ */
+export function buildArmPrompt(arm) {
+    const {promptPath} = TASK_DECLARATIONS[getArmDeclaration(arm).task],
+          taskSpec     = path.posix.relative(`agent-benchmarks/arms/${arm}`, promptPath);
+
+    return `Read AGENTS.md and ${taskSpec} first, then implement all requirements in this workspace, start the dev server in the background, verify in the running app, and run the benchmark verification command from AGENTS.md until all assertions pass (exit code 0).`;
 }
 
 /**
@@ -1171,7 +1333,8 @@ export async function cleanupStagedCredentials(staged) {
 }
 
 /**
- * @summary Stages an isolated clean-room copy of an arm workspace with collision-free dev and Neural Link ports.
+ * @summary Stages an isolated clean-room copy of an arm workspace with collision-free dev and Neural Link ports, and the
+ * harness MCP configurations generated from the arm's declared servers (see {@link ARM_DECLARATIONS}).
  * Keeps discovery credential-free by default (`stageAuth = false`) and stages credentials only for the selected harness when requested.
  * @param {Object} options
  * @param {String} options.arm
@@ -1183,7 +1346,8 @@ export async function cleanupStagedCredentials(staged) {
  * @param {Object} [options.baseEnv=process.env]
  * @param {String|null} [options.harness=null]
  * @param {Boolean} [options.stageAuth=false]
- * @returns {Promise<{stageRoot: String, armDir: String, appPort: Number, nlPort: Number|null, appUrl: String, verifyLogPath: String}>}
+ * @returns {Promise<{stageRoot: String, armDir: String, appPort: Number, nlPort: Number|null, nlEnv: Object<String, String>, appUrl: String, verifyLogPath: String}>}
+ *   `nlEnv` holds the Neural Link port under each variable name the arm's declared MCP servers read it from; it is empty without a bridge
  */
 export async function stageArmWorkspace({
     arm,
@@ -1196,9 +1360,7 @@ export async function stageArmWorkspace({
     harness     = null,
     stageAuth   = false
 }) {
-    if (!ARMS.includes(arm)) {
-        throw new Error(`Unknown benchmark arm: ${arm}. Expected one of: ${ARMS.join(', ')}`);
-    }
+    const {app, neuralLink} = getArmDeclaration(arm);
 
     let resolvedStageRoot = stageRoot
         ? path.resolve(stageRoot)
@@ -1241,86 +1403,35 @@ export async function stageArmWorkspace({
         await fs.ensureSymlink(rootNodeModules, stageNodeModules, 'dir');
     }
 
-    const defaultAppPort  = arm === 'arm-a-react-ag-grid-mcp' ? 5174 : 8080,
-          resolvedAppPort = await allocateFreePort(appPort ?? defaultAppPort),
+    const resolvedAppPort = await allocateFreePort(appPort ?? app.defaultPort),
           pkgJsonPath     = path.join(armDir, 'package.json'),
           agentsMdPath    = path.join(armDir, 'AGENTS.md');
 
-    if (arm === 'arm-a-react-ag-grid-mcp' && resolvedAppPort !== 5174) {
+    if (resolvedAppPort !== app.defaultPort) {
         const pkg = await fs.readJson(pkgJsonPath);
-        pkg.scripts = {...pkg.scripts, dev: `vite --port ${resolvedAppPort}`};
+        pkg.scripts = {...pkg.scripts, [app.startScript]: app.startCommand.replaceAll('{port}', String(resolvedAppPort))};
         await fs.writeJson(pkgJsonPath, pkg, {spaces: 4});
 
         const agentsMd = await fs.readFile(agentsMdPath, 'utf8');
         await fs.writeFile(
             agentsMdPath,
-            agentsMd.replaceAll('http://localhost:5174', `http://localhost:${resolvedAppPort}`),
-            'utf8'
-        );
-    } else if (arm !== 'arm-a-react-ag-grid-mcp' && resolvedAppPort !== 8080) {
-        const pkg = await fs.readJson(pkgJsonPath);
-        pkg.scripts = {
-            ...pkg.scripts,
-            'server-start:headless': `node ./node_modules/neo.mjs/buildScripts/util/fileServer.mjs --no-open --port ${resolvedAppPort}`
-        };
-        await fs.writeJson(pkgJsonPath, pkg, {spaces: 4});
-
-        const agentsMd = await fs.readFile(agentsMdPath, 'utf8');
-        await fs.writeFile(
-            agentsMdPath,
-            agentsMd.replaceAll('http://localhost:8080', `http://localhost:${resolvedAppPort}`),
+            agentsMd.replaceAll(`http://localhost:${app.defaultPort}`, `http://localhost:${resolvedAppPort}`),
             'utf8'
         );
     }
 
     let resolvedNlPort = null;
-    if (arm === 'arm-c-neo-kb-neural-link') {
-        resolvedNlPort = await allocateFreePort(nlPort ?? 18081);
+    if (neuralLink) {
+        resolvedNlPort = await allocateFreePort(nlPort ?? neuralLink.defaultPort);
 
-        const mcpJsonPath = path.join(armDir, '.mcp.json');
-        if (await fs.pathExists(mcpJsonPath)) {
-            const mcpJson = await fs.readJson(mcpJsonPath);
-            if (mcpJson.mcpServers?.['neural-link']) {
-                mcpJson.mcpServers['neural-link'].env = {
-                    ...(mcpJson.mcpServers['neural-link'].env || {}),
-                    NEO_NL_PORT: String(resolvedNlPort)
-                };
-                await fs.writeJson(mcpJsonPath, mcpJson, {spaces: 4});
-            }
-        }
+        const neoConfigPath = path.join(armDir, neuralLink.neoConfigPath),
+              neoConfig     = await fs.readJson(neoConfigPath);
+        neoConfig.neuralLinkUrl = `ws://127.0.0.1:${resolvedNlPort}`;
+        await fs.writeJson(neoConfigPath, neoConfig, {spaces: 4});
+    }
 
-        const codexConfigPath = path.join(armDir, '.codex/config.toml');
-        if (await fs.pathExists(codexConfigPath)) {
-            let toml = await fs.readFile(codexConfigPath, 'utf8');
-            if (/\[mcp_servers\.neural-link\.env\]/.test(toml)) {
-                toml = toml.replace(
-                    /(\[mcp_servers\.neural-link\.env\][\s\S]*?NEO_NL_PORT\s*=\s*)"[^"]*"/,
-                    `$1"${resolvedNlPort}"`
-                );
-            } else {
-                toml = `${toml.trimEnd()}\n\n[mcp_servers.neural-link.env]\nNEO_NL_PORT = "${resolvedNlPort}"\n`;
-            }
-            await fs.writeFile(codexConfigPath, toml, 'utf8');
-        }
-
-        const geminiSettingsPath = path.join(armDir, '.gemini/settings.json');
-        if (await fs.pathExists(geminiSettingsPath)) {
-            const geminiSettings = await fs.readJson(geminiSettingsPath);
-            if (geminiSettings.mcpServers?.['neural-link']) {
-                geminiSettings.mcpServers['neural-link'].env = {
-                    ...(geminiSettings.mcpServers['neural-link'].env || {}),
-                    NEO_NL_PORT: String(resolvedNlPort)
-                };
-                await fs.writeJson(geminiSettingsPath, geminiSettings, {spaces: 4});
-            }
-        }
-
-        const neoConfigPath = path.join(armDir, 'apps/gridbench/neo-config.json');
-        if (await fs.pathExists(neoConfigPath)) {
-            const neoConfig = await fs.readJson(neoConfigPath);
-            neoConfig.neuralLinkUrl = `ws://127.0.0.1:${resolvedNlPort}`;
-            await fs.writeJson(neoConfigPath, neoConfig, {spaces: 4});
-        }
+    for (const [configPath, content] of Object.entries(renderArmMcpConfigs(arm, {nlPort: resolvedNlPort}))) {
+        await fs.outputFile(path.join(armDir, configPath), content, 'utf8');
     }
 
     if (installDeps) {
@@ -1368,9 +1479,7 @@ export async function stageArmWorkspace({
           ];
     await fs.writeFile(path.join(codexHomeDir, 'config.toml'), codexConfigLines.join('\n'), 'utf8');
 
-    const appUrl        = arm === 'arm-a-react-ag-grid-mcp'
-              ? `http://localhost:${resolvedAppPort}`
-              : `http://localhost:${resolvedAppPort}/apps/gridbench/index.html`,
+    const appUrl        = `http://localhost:${resolvedAppPort}${app.urlPath}`,
           verifyLogPath = path.join(resolvedStageRoot, 'agent-benchmarks/results', `${arm}-verify-runs.jsonl`);
 
     const stagedResult = {
@@ -1378,6 +1487,7 @@ export async function stageArmWorkspace({
         armDir,
         appPort  : resolvedAppPort,
         nlPort   : resolvedNlPort,
+        nlEnv    : Object.assign({}, ...resolveArmMcpServers(arm, resolvedNlPort).map(server => server.env)),
         appUrl,
         verifyLogPath,
         geminiIsolationDir,
@@ -1397,17 +1507,19 @@ export async function stageArmWorkspace({
 }
 
 /**
- * @summary Builds the clean-room child process environment for a staged arm workspace, injecting isolated ports,
- * Gemini CLI and Codex CLI (`CODEX_HOME`) config paths, and container `--sandbox` forwarding while stripping host passthrough.
+ * @summary Builds the clean-room child process environment for a staged arm workspace, injecting isolated ports (the Neural Link
+ * port under each variable of `staged.nlEnv`), Gemini CLI and Codex CLI (`CODEX_HOME`) config paths, and container `--sandbox`
+ * forwarding while stripping host passthrough.
  * @param {Object} staged Result from `stageArmWorkspace`.
  * @param {Object} [baseEnv=process.env]
  * @returns {Object}
  */
 export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
     const isolationDir = staged.geminiIsolationDir || (staged.geminiHomeDir ? path.dirname(staged.geminiHomeDir) : ''),
+          nlEnv        = staged.nlEnv || {},
           sandboxEnv   = [
               `PORT=${staged.appPort}`,
-              ...(staged.nlPort ? [`NEO_NL_PORT=${staged.nlPort}`] : []),
+              ...Object.entries(nlEnv).map(([name, value]) => `${name}=${value}`),
               ...(staged.geminiHomeDir ? [`GEMINI_CLI_HOME=${staged.geminiHomeDir}`] : []),
               ...(staged.geminiSystemDefaultsPath ? [`GEMINI_CLI_SYSTEM_DEFAULTS_PATH=${staged.geminiSystemDefaultsPath}`] : []),
               ...(staged.geminiSystemSettingsPath ? [`GEMINI_CLI_SYSTEM_SETTINGS_PATH=${staged.geminiSystemSettingsPath}`] : []),
@@ -1417,7 +1529,7 @@ export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
 
     return sanitizeCleanRoomEnv(baseEnv, {
         PORT                           : String(staged.appPort),
-        ...(staged.nlPort ? {NEO_NL_PORT: String(staged.nlPort)} : {}),
+        ...nlEnv,
         ...(staged.geminiHomeDir ? {GEMINI_CLI_HOME: staged.geminiHomeDir} : {}),
         ...(staged.geminiSystemDefaultsPath ? {GEMINI_CLI_SYSTEM_DEFAULTS_PATH: staged.geminiSystemDefaultsPath} : {}),
         ...(staged.geminiSystemSettingsPath ? {GEMINI_CLI_SYSTEM_SETTINGS_PATH: staged.geminiSystemSettingsPath} : {}),
@@ -1430,7 +1542,8 @@ export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
 
 /**
  * @summary Runs `codex mcp list --json` inside the staged arm workspace without model calls and verifies
- * that the discovered MCP server list and Arm C's staged `NEO_NL_PORT` match the arm's exact contract.
+ * that the discovered MCP server list and the staged Neural Link port of every server with a declared `portEnv` match the arm's exact contract
+ * (see {@link ARM_DECLARATIONS}).
  * Throws a `BENCHMARK_MCP_PREFLIGHT_FAILED` error naming `arm`, `expected`, and `observed` on any mismatch.
  * @param {Object} options
  * @param {String} options.arm
@@ -1450,7 +1563,8 @@ export async function verifyCodexMcpPreflight({
     timeoutMs = 15000
 }) {
     const expected            = expectedArmMcpServers(arm),
-          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort});
+          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort}),
+          declaredServers     = ARM_DECLARATIONS[arm].mcpServers;
     let stdout = '';
 
     try {
@@ -1533,11 +1647,12 @@ export async function verifyCodexMcpPreflight({
         }
 
         let envOk = false;
-        if (serverName === 'neural-link') {
-            observedNlPort = observedEnv.NEO_NL_PORT !== undefined ? String(observedEnv.NEO_NL_PORT) : null;
+        const {portEnv} = declaredServers[serverName];
+        if (portEnv) {
+            observedNlPort = observedEnv[portEnv] !== undefined ? String(observedEnv[portEnv]) : null;
             const envKeys = Object.keys(observedEnv);
             envOk = envKeys.length === 1 &&
-                envKeys[0] === 'NEO_NL_PORT' &&
+                envKeys[0] === portEnv &&
                 (nlPort !== null && nlPort !== undefined
                     ? observedNlPort === String(nlPort)
                     : /^\d+$/.test(String(observedNlPort || '')));
@@ -1851,8 +1966,8 @@ async function terminatePortListeners(port, timeoutMs = 3000) {
 }
 
 /**
- * @summary Runs `verify.spec.mjs` against a running arm server, records pass/fail and duration,
- * and optionally appends a verification record (`recordType`) to `verifyLogPath`.
+ * @summary Runs the acceptance suite of the arm's task (`verifySpec` in {@link TASK_DECLARATIONS}) against a running arm server,
+ * records pass/fail and duration, and optionally appends a verification record (`recordType`) to `verifyLogPath`.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.url='http://localhost:8080']
@@ -1870,7 +1985,8 @@ export async function runArmVerification({
     rootDir       = ROOT_DIR,
     recordType    = 'benchmark_verification'
 }) {
-    const start = Date.now();
+    const {verifySpec} = TASK_DECLARATIONS[getArmDeclaration(arm).task],
+          start        = Date.now();
     let   pass  = false,
         output  = '';
 
@@ -1882,7 +1998,7 @@ export async function runArmVerification({
                 'test',
                 '-c',
                 path.join(rootDir, 'agent-benchmarks/playwright.config.mjs'),
-                path.join(rootDir, 'agent-benchmarks/tasks/grid-100k-multi-window/verify.spec.mjs')
+                path.join(rootDir, verifySpec)
             ],
             {
                 cwd      : rootDir,
@@ -1942,6 +2058,7 @@ export async function readVerificationRuns(verifyLogPath) {
 /**
  * @summary Builds the CLI binary, arguments, and resolved model string for launching a coding-agent harness.
  * Defaults to `'sonnet'` only for `'claude-code'` and omits `-m` when `model` is omitted on `'gemini'` or `'codex'`.
+ * A Gemini launch allows exactly the MCP servers the arm declares (`__none__` for an arm with none).
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.harness='claude-code']
@@ -1977,11 +2094,8 @@ export function buildAgentSpawnSpec({
     }
 
     if (harness === 'gemini') {
-        const allowedMcp = arm === 'arm-a-react-ag-grid-mcp'
-            ? ['--allowed-mcp-server-names', 'ag-mcp']
-            : arm === 'arm-c-neo-kb-neural-link'
-                ? ['--allowed-mcp-server-names', 'neural-link']
-                : ['--allowed-mcp-server-names', '__none__'];
+        const allowedMcpServers = expectedArmMcpServers(arm),
+              allowedMcp        = ['--allowed-mcp-server-names', allowedMcpServers.length > 0 ? allowedMcpServers.join(',') : '__none__'];
 
         return {
             spawnBin : 'gemini',
@@ -2068,7 +2182,7 @@ export async function runCleanRoomArm({
 
     const staged               = await stageArmWorkspace({arm, appPort, nlPort, installDeps, baseEnv, harness, stageAuth: false}),
           stagedTranscriptPath = path.join(staged.stageRoot, `${arm}-live-transcript.jsonl`),
-          prompt               = 'Read AGENTS.md and ../../tasks/grid-100k-multi-window/PROMPT.md first, then implement all requirements in this workspace, start the dev server in the background, verify in the running app, and run the benchmark verification command from AGENTS.md until all assertions pass (exit code 0).',
+          prompt               = buildArmPrompt(arm),
           childEnv             = buildCleanRoomChildEnv(staged, baseEnv);
 
     const {spawnBin, spawnArgs} = buildAgentSpawnSpec({
@@ -2273,9 +2387,7 @@ export async function runCleanRoomArm({
                 serverStartedByRunner = false;
 
             if (!listening) {
-                const devScriptArgs = arm === 'arm-a-react-ag-grid-mcp'
-                    ? ['run', 'dev']
-                    : ['run', 'server-start:headless'];
+                const devScriptArgs = ['run', ARM_DECLARATIONS[arm].app.startScript];
 
                 runnerServerProc = spawn('npm', devScriptArgs, {
                     cwd     : staged.armDir,
@@ -2368,7 +2480,7 @@ export async function runCleanRoomArm({
 export function buildComparisonReport(armResults = []) {
     return {
         generatedAt: new Date().toISOString(),
-        task       : 'grid-100k-multi-window',
+        task       : BUILD_TASK,
         arms       : armResults
             .filter(entry => entry?.comparable !== false)
             .map(entry => redactDiagnosticValue(entry))
@@ -2429,7 +2541,7 @@ async function writeComparisonReport(armResults, outDir) {
 
 /**
  * @summary CLI entrypoint for verifying an arm, running clean-room benchmark arms (`--run-arm` / `--run-all`),
- * or aggregating transcript telemetry (`--from-transcript` / `--arm-{a,b,c}-transcript`) into JSON + Markdown reports.
+ * or aggregating transcript telemetry (`--from-transcript` / the `transcriptFlag` of each arm, e.g. `--arm-a-transcript`) into JSON + Markdown reports.
  */
 async function main() {
     const args    = process.argv.slice(2),
@@ -2540,7 +2652,7 @@ async function main() {
                 if (runsOpt !== null) {
                     await fs.writeJson(path.join(runOutDir, 'manifest.json'), buildRunManifest({
                         telemetry,
-                        task          : BUILD_TASK,
+                        task          : ARM_DECLARATIONS[arm].task,
                         run,
                         runs,
                         requestedModel: modelOpt ?? null,
@@ -2559,11 +2671,9 @@ async function main() {
         return;
     }
 
-    const transcriptPairs = [
-        ['arm-a-react-ag-grid-mcp', getFlag('--arm-a-transcript')],
-        ['arm-b-neo-kb-only',       getFlag('--arm-b-transcript')],
-        ['arm-c-neo-kb-neural-link', getFlag('--arm-c-transcript')]
-    ].filter(([, file]) => Boolean(file));
+    const transcriptPairs = ARMS
+        .map(arm => [arm, getFlag(ARM_DECLARATIONS[arm].transcriptFlag)])
+        .filter(([, file]) => Boolean(file));
 
     for (const spec of getAllFlags('--from-transcript')) {
         const eqIdx = spec.indexOf('=');
