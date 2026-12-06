@@ -14,7 +14,7 @@ All three arms receive the **exact same task specification** ([`tasks/grid-100k-
 | **Arm B** | [`arms/arm-b-neo-kb-only`](./arms/arm-b-neo-kb-only) | `neo.mjs@14.1.0` (`useAiClient: false`) | `.agents/skills/neo-app-authoring` (`neo-agent-skills@2.18.1`) + `node_modules/neo.mjs/{learn,examples,src}` + `https://neomjs.com/llms.txt` | None (`mcpServers: {}`) | Isolates Neo.mjs engine authoring with static documentation and skills only (no live runtime MCP bridge) |
 | **Arm C** | [`arms/arm-c-neo-kb-neural-link`](./arms/arm-c-neo-kb-neural-link) | `neo.mjs@14.1.0` (`useAiClient: "development"`) | Same static docs & skills as Arm B (`neo-app-authoring` + `neural-link` skill) | `neural-link` (`npx -y neo-neural-link`) | Isolates the verification-loop and token reduction gained by adding live multi-window runtime inspection via the Neural Link (`npx neo-app` default) |
 
-Each arm is declared once, in `ARM_DECLARATIONS` of [`runner/runAgentBenchmark.mjs`](./runner/runAgentBenchmark.mjs): its task, MCP servers, dev-server port and start script, Neural Link bridge, and transcript flag. Every arm-specific behaviour of the runner derives from that entry, and so does the harness MCP configuration: staging generates `.mcp.json` (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from the declared servers, so no arm folder commits them. A task's prompt and acceptance suite are declared once in `TASK_DECLARATIONS`. Adding an arm is one `ARM_DECLARATIONS` entry plus its starter workspace folder.
+Each arm is declared once, in `ARM_DECLARATIONS` of [`runner/runAgentBenchmark.mjs`](./runner/runAgentBenchmark.mjs): its task, MCP servers, dev-server port and start script (or the stack of the app it operates), Neural Link bridge, and transcript flag. Every arm-specific behaviour of the runner derives from that entry, and so does the harness MCP configuration: staging generates `.mcp.json` (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from the declared servers, so no arm folder commits them. A task's prompt, agent prompt, and acceptance suite (or checker) are declared once in `TASK_DECLARATIONS`. Adding an arm is one `ARM_DECLARATIONS` entry plus its starter workspace folder. The three arms above build an app; four more arms operate one, see [section 4](#4-the-operate-task-operate-interactive-benchmark).
 
 ---
 
@@ -25,16 +25,27 @@ agent-benchmarks/
 ├── README.md
 ├── playwright.config.mjs
 ├── agent-benchmark-harness.spec.mjs
+├── operate-task.spec.mjs
 ├── tasks/
-│   └── grid-100k-multi-window/
+│   ├── grid-100k-multi-window/
+│   │   ├── PROMPT.md
+│   │   ├── data/
+│   │   │   └── generateRows.mjs
+│   │   └── verify.spec.mjs
+│   └── operate-interactive-benchmark/
 │       ├── PROMPT.md
-│       ├── data/
-│       │   └── generateRows.mjs
-│       └── verify.spec.mjs
+│       ├── operations.mjs
+│       ├── checker.mjs
+│       ├── apps.mjs
+│       └── scripted-run.mjs
 ├── arms/
 │   ├── arm-a-react-ag-grid-mcp/
 │   ├── arm-b-neo-kb-only/
-│   └── arm-c-neo-kb-neural-link/
+│   ├── arm-c-neo-kb-neural-link/
+│   ├── operate-neo-neural-link/
+│   ├── operate-neo-dom/
+│   ├── operate-react-dom/
+│   └── operate-angular-dom/
 ├── runner/
 │   └── runAgentBenchmark.mjs
 └── results/
@@ -58,7 +69,7 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --model claude-sonnet-4-6 \
   --out-dir ./agent-benchmarks/results
 
-# Run all 3 arms sequentially on Gemini CLI (with container sandbox)
+# Run all 3 build arms sequentially on Gemini CLI (with container sandbox); `--run-all` takes the arms of one task, the build task unless `--task` says otherwise
 node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --run-all \
   --post-exit-verify \
@@ -66,14 +77,14 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --sandbox \
   --out-dir ./agent-benchmarks/results
 
-# Run all 3 arms sequentially on Claude Code with optional uniform post-exit verification
+# Run all 3 build arms sequentially on Claude Code with optional uniform post-exit verification
 node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --run-all \
   --post-exit-verify \
   --model claude-sonnet-4-6 \
   --out-dir ./agent-benchmarks/results
 
-# Run all 3 arms sequentially on Codex CLI inside a disposable Linux container
+# Run all 3 build arms sequentially on Codex CLI inside a disposable Linux container
 # Prerequisite inside the disposable container (e.g. mcr.microsoft.com/playwright:v1.62.1-noble):
 #   npm install -g @openai/codex
 #   printenv OPENAI_API_KEY | codex login --with-api-key   # or: codex login --device-auth
@@ -82,7 +93,7 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --preflight-codex \
   --no-install
 
-# Full 3-arm Codex run (automatically runs verifyCodexMcpPreflight before each arm's codex exec):
+# Full 3-arm Codex run of the build arms (automatically runs verifyCodexMcpPreflight before each arm's codex exec):
 node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --run-all \
   --post-exit-verify \
@@ -115,3 +126,41 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --from-transcript arm-c-neo-kb-neural-link=./transcripts/arm-c.jsonl \
   --out-dir ./agent-benchmarks/results
 ```
+
+---
+
+## 4. The Operate Task (`operate-interactive-benchmark`)
+
+The build task asks an agent to write an app, this task asks it to use one: press four toolbar buttons of the **Interactive Benchmark** page (`Create 10k Rows`, `Swap Rows`, `Remove Row`, `Select Row`, in this order, once each) in an app that is already open in the browser its tools reach, and stop ([`PROMPT.md`](./tasks/operate-interactive-benchmark/PROMPT.md)). Four arms run it, on the three `apps/interactive-benchmark-*` apps:
+
+| Arm | App | Tools |
+|---|---|---|
+| **`operate-neo-neural-link`** | Neo.mjs (`Neo.grid.Container`) | Neural Link (`neo-neural-link@1.0.0`) |
+| **`operate-neo-dom`** | Neo.mjs | Playwright MCP (`@playwright/mcp@0.0.86`), over the DOM |
+| **`operate-react-dom`** | React 19 (TanStack Table) | Playwright MCP |
+| **`operate-angular-dom`** | Angular 19 (AG Grid) | Playwright MCP |
+
+Per run, the runner does everything around the page, the agent only operates it. It stages a copy of the app below the stage root (its `node_modules` and build output are linked to the original, the rest is copied, so every arm owns its configuration: `operate-neo-neural-link`'s `neo-config.json` gets `useAiClient: "development"` and `neuralLinkUrl` on the allocated bridge port, `operate-neo-dom`'s neither), serves it on a free port, launches one headless Chromium with a free `--remote-debugging-port`, opens the app with `?targets=fixed` (Select, Swap and Remove then act on fixed rows, 2, 1 with 3, and 5, so every stack ends in one checkable state) and waits for its grid. That endpoint is `AGENT_BENCH_CDP_URL` in the agent's environment and the `--cdp-endpoint` of its Playwright MCP server. When the agent stops, the runner reads the page it opened with the checker ([`checker.mjs`](./tasks/operate-interactive-benchmark/checker.mjs)) and appends one `benchmark_verification` record to `<arm>-verify-runs.jsonl`, carrying `pass` (all four operations), `score` and the result of each operation, so `pass`, `timeToGreenMs` and the manifest derive from it as for the build arms. The browser, the dev server and their ports go with the run. A page the agent closed scores no operation, and the record says why (`error`); one it navigated away from loses its rows, so its operations fail on what the page shows.
+
+```bash
+# Run one operate arm twice with a model
+node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
+  --run-arm operate-react-dom \
+  --runs 2 \
+  --model claude-sonnet-4-6 \
+  --out-dir ./agent-benchmarks/results
+
+# Run all four operate arms (`--run-all` and the Codex preflight take the arms of the task `--task` names)
+node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
+  --run-all \
+  --task operate-interactive-benchmark \
+  --out-dir ./agent-benchmarks/results
+
+# Prove task, checker and runner without a model: the scripted operator is the agent (`--skip=<operation>` fails exactly that operation)
+node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
+  --run-arm operate-neo-dom \
+  --cmd "node ../../tasks/operate-interactive-benchmark/scripted-run.mjs" \
+  --out-dir ./agent-benchmarks/results
+```
+
+An app whose dependencies are missing is installed first (`npm ci`, `npm install` for the Neo app, which is also built with `npm run build-all -- -l no`); `--no-install` skips that and the arm's own `npm install`. `npm run test:operate-task` runs the three apps, the checker and the scripted operator, and the runner over the four arms with it.

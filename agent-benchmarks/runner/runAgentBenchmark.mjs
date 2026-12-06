@@ -1,10 +1,20 @@
-import {execFile, spawn} from 'node:child_process';
-import fs                from 'fs-extra';
-import net               from 'node:net';
-import os                from 'node:os';
-import path              from 'node:path';
-import {fileURLToPath}   from 'node:url';
-import {promisify}       from 'node:util';
+import {execFile, spawn}              from 'node:child_process';
+import fs                             from 'fs-extra';
+import net                            from 'node:net';
+import os                             from 'node:os';
+import path                           from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {promisify}                    from 'node:util';
+import {
+    APPS,
+    launchBrowser,
+    openAppPage,
+    prepareApp,
+    stageApp,
+    startServer,
+    stopServer
+} from '../tasks/operate-interactive-benchmark/apps.mjs';
+import {FIXED_TARGETS_QUERY} from '../tasks/operate-interactive-benchmark/operations.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -13,10 +23,17 @@ const __dirname  = path.dirname(__filename);
 const ROOT_DIR   = path.resolve(__dirname, '../..');
 
 /**
- * @summary The task every arm runs, as named in run manifests and comparison reports.
+ * @summary The task of the three build arms, as named in their run manifests; also the task a comparison report names
+ * when none of its arms says otherwise.
  * @type {String}
  */
 export const BUILD_TASK = 'grid-100k-multi-window';
+
+/**
+ * @summary The task of the four operate arms: they operate an app the runner has open, instead of building one.
+ * @type {String}
+ */
+export const OPERATE_TASK = 'operate-interactive-benchmark';
 
 /**
  * @summary Deep-freezes a plain declaration tree, so the arm and task tables stay constant at runtime.
@@ -32,10 +49,14 @@ function deepFreeze(value) {
 }
 
 /**
- * @summary One benchmark task. Both paths are relative to the repository root.
+ * @summary One benchmark task. The paths are relative to the repository root. A task is judged one way: its `verifySpec`
+ * is a suite the agent runs against its own build, its `checker` is read by the runner from the page the agent operated.
  * @typedef {Object} TaskDeclaration
  * @property {String} promptPath The specification the agent reads first
- * @property {String} verifySpec The Playwright acceptance suite `--verify-arm` runs
+ * @property {String} agentPrompt The prompt the agent receives; `{promptPath}` is the specification, relative to the arm folder
+ * @property {String} [verifySpec] The Playwright acceptance suite `--verify-arm` runs
+ * @property {String} [checker] The module whose `checkOperateEndState({page, stack})` scores the run, and whose `readGridState`
+ *   tells that the grid is up; the runner scores such a task itself, once the agent has stopped
  */
 
 /**
@@ -44,8 +65,14 @@ function deepFreeze(value) {
  */
 export const TASK_DECLARATIONS = deepFreeze({
     [BUILD_TASK]: {
-        promptPath: 'agent-benchmarks/tasks/grid-100k-multi-window/PROMPT.md',
-        verifySpec: 'agent-benchmarks/tasks/grid-100k-multi-window/verify.spec.mjs'
+        promptPath : 'agent-benchmarks/tasks/grid-100k-multi-window/PROMPT.md',
+        agentPrompt: 'Read AGENTS.md and {promptPath} first, then implement all requirements in this workspace, start the dev server in the background, verify in the running app, and run the benchmark verification command from AGENTS.md until all assertions pass (exit code 0).',
+        verifySpec : 'agent-benchmarks/tasks/grid-100k-multi-window/verify.spec.mjs'
+    },
+    [OPERATE_TASK]: {
+        promptPath : 'agent-benchmarks/tasks/operate-interactive-benchmark/PROMPT.md',
+        agentPrompt: 'Read AGENTS.md and {promptPath} first, then operate the app as it says. The app is already open in the browser your tools reach: do not start servers, browsers or scripts, and do not open or reload pages.',
+        checker    : 'agent-benchmarks/tasks/operate-interactive-benchmark/checker.mjs'
     }
 });
 
@@ -65,13 +92,17 @@ export const TASK_DECLARATIONS = deepFreeze({
  * @property {String} task The task the arm runs, a key of {@link TASK_DECLARATIONS}
  * @property {String} transcriptFlag The CLI flag that names the arm's transcript when a report is aggregated
  * @property {Object<String, {command: String, args: String[], portEnv?: String}>} mcpServers The stdio MCP servers the arm may load,
- *   by name. A server with `portEnv` receives the allocated Neural Link bridge port in that environment variable. Staging renders
- *   `.mcp.json` (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from this map,
+ *   by name. A server with `portEnv` receives the allocated Neural Link bridge port in that environment variable; an arg that holds
+ *   `{cdpPort}` receives the port of the DevTools endpoint of the browser the runner opened. Staging renders `.mcp.json`
+ *   (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from this map,
  *   so an arm folder commits none of them.
- * @property {AppDeclaration} app The dev server
- * @property {{defaultPort: Number, neoConfigPath: String}|null} neuralLink `null` for an arm without the Neural Link bridge,
- *   else the bridge's default port and the app's `neo-config.json` (relative to the arm folder) whose `neuralLinkUrl` staging
- *   points at the allocated port.
+ * @property {AppDeclaration|null} app The dev server of the app the agent builds in its workspace; `null` for an arm that operates
+ * @property {String|null} stack The stack of the app the runner serves, opens in its browser and has the agent operate,
+ *   a key of `APPS` in `tasks/operate-interactive-benchmark/apps.mjs`; `null` for an arm that builds its own app
+ * @property {{defaultPort: Number, neoConfigPath: String, useAiClient: String}|null} neuralLink `null` for an arm without the
+ *   Neural Link bridge, else the bridge's default port and the `neo-config.json` of the app (relative to the app folder: the
+ *   arm folder of a build arm, the staged copy of the app of an operate arm) that staging sets to `useAiClient` and points
+ *   at the allocated port with `neuralLinkUrl`.
  */
 
 /**
@@ -83,6 +114,16 @@ const NEO_FILE_SERVER_APP = {
     startScript : 'server-start:headless',
     startCommand: 'node ./node_modules/neo.mjs/buildScripts/util/fileServer.mjs --no-open --port {port}',
     urlPath     : '/apps/gridbench/index.html'
+};
+
+/**
+ * @summary The Playwright MCP server of the DOM arms, pinned like the `package.json` of each arm folder, attached to the browser
+ * the runner opened.
+ * @type {{command: String, args: String[]}}
+ */
+const PLAYWRIGHT_MCP = {
+    command: 'npx',
+    args   : ['-y', '@playwright/mcp@0.0.86', '--cdp-endpoint', 'http://127.0.0.1:{cdpPort}']
 };
 
 /**
@@ -104,6 +145,7 @@ export const ARM_DECLARATIONS = deepFreeze({
             startCommand: 'vite --port {port}',
             urlPath     : ''
         },
+        stack     : null,
         neuralLink: null
     },
     'arm-b-neo-kb-only': {
@@ -112,6 +154,7 @@ export const ARM_DECLARATIONS = deepFreeze({
         transcriptFlag: '--arm-b-transcript',
         mcpServers    : {},
         app           : NEO_FILE_SERVER_APP,
+        stack         : null,
         neuralLink    : null
     },
     'arm-c-neo-kb-neural-link': {
@@ -122,7 +165,46 @@ export const ARM_DECLARATIONS = deepFreeze({
             'neural-link': {command: 'npx', args: ['-y', 'neo-neural-link'], portEnv: 'NEO_NL_PORT'}
         },
         app       : NEO_FILE_SERVER_APP,
-        neuralLink: {defaultPort: 18081, neoConfigPath: 'apps/gridbench/neo-config.json'}
+        stack     : null,
+        neuralLink: {defaultPort: 18081, neoConfigPath: 'apps/gridbench/neo-config.json', useAiClient: 'development'}
+    },
+    'operate-neo-neural-link': {
+        summary       : 'Operate (neo-neural-link): the Neo.mjs Interactive Benchmark, operated through the Neural Link',
+        task          : OPERATE_TASK,
+        transcriptFlag: '--operate-neo-neural-link-transcript',
+        mcpServers    : {
+            'neural-link': {command: 'npx', args: ['-y', 'neo-neural-link@1.0.0'], portEnv: 'NEO_NL_PORT'}
+        },
+        app       : null,
+        stack     : 'neo',
+        neuralLink: {defaultPort: 18081, neoConfigPath: 'apps/benchmarks/neo-config.json', useAiClient: 'development'}
+    },
+    'operate-neo-dom': {
+        summary       : 'Operate (neo-dom): the Neo.mjs Interactive Benchmark, operated through its DOM with Playwright MCP',
+        task          : OPERATE_TASK,
+        transcriptFlag: '--operate-neo-dom-transcript',
+        mcpServers    : {playwright: PLAYWRIGHT_MCP},
+        app           : null,
+        stack         : 'neo',
+        neuralLink    : null
+    },
+    'operate-react-dom': {
+        summary       : 'Operate (react-dom): the React Interactive Benchmark, operated through its DOM with Playwright MCP',
+        task          : OPERATE_TASK,
+        transcriptFlag: '--operate-react-dom-transcript',
+        mcpServers    : {playwright: PLAYWRIGHT_MCP},
+        app           : null,
+        stack         : 'react',
+        neuralLink    : null
+    },
+    'operate-angular-dom': {
+        summary       : 'Operate (angular-dom): the Angular Interactive Benchmark, operated through its DOM with Playwright MCP',
+        task          : OPERATE_TASK,
+        transcriptFlag: '--operate-angular-dom-transcript',
+        mcpServers    : {playwright: PLAYWRIGHT_MCP},
+        app           : null,
+        stack         : 'angular',
+        neuralLink    : null
     }
 });
 
@@ -145,18 +227,22 @@ function getArmDeclaration(arm) {
 }
 
 /**
- * @summary Resolves the MCP servers an arm declares into launch descriptors, handing the Neural Link bridge port
- * to every server that declares a `portEnv`.
+ * @summary Resolves the MCP servers an arm declares into launch descriptors, handing the Neural Link bridge port to every server
+ * that declares a `portEnv` and the DevTools port to every arg that holds `{cdpPort}`. A port that is not known leaves them as declared.
  * @param {String} arm
- * @param {Number|String|null} [nlPort=null]
+ * @param {Object} [options]
+ * @param {Number|String|null} [options.nlPort=null]
+ * @param {Number|String|null} [options.cdpPort=null]
  * @returns {Array<{name: String, command: String, args: String[], env: Object<String, String>}>}
  */
-function resolveArmMcpServers(arm, nlPort = null) {
+function resolveArmMcpServers(arm, {nlPort = null, cdpPort = null} = {}) {
+    const known = port => port !== null && port !== undefined;
+
     return Object.entries(getArmDeclaration(arm).mcpServers).map(([name, {command, args, portEnv}]) => ({
         name,
         command,
-        args: [...args],
-        env : portEnv && nlPort !== null && nlPort !== undefined ? {[portEnv]: String(nlPort)} : {}
+        args: args.map(arg => known(cdpPort) ? arg.replaceAll('{cdpPort}', String(cdpPort)) : arg),
+        env : portEnv && known(nlPort) ? {[portEnv]: String(nlPort)} : {}
     }));
 }
 
@@ -174,11 +260,12 @@ export function expectedArmMcpServers(arm) {
  * @param {String} arm
  * @param {Object} [options]
  * @param {Number|String|null} [options.nlPort=null]
+ * @param {Number|String|null} [options.cdpPort=null]
  * @returns {Object<String, {type: String, command: String, args: String[], env: Object<String, String>}>}
  */
-export function expectedArmMcpDescriptors(arm, {nlPort = null} = {}) {
+export function expectedArmMcpDescriptors(arm, {nlPort = null, cdpPort = null} = {}) {
     return Object.fromEntries(
-        resolveArmMcpServers(arm, nlPort).map(({name, command, args, env}) => [name, {type: 'stdio', command, args, env}])
+        resolveArmMcpServers(arm, {nlPort, cdpPort}).map(({name, command, args, env}) => [name, {type: 'stdio', command, args, env}])
     );
 }
 
@@ -189,11 +276,12 @@ export function expectedArmMcpDescriptors(arm, {nlPort = null} = {}) {
  * @param {String} arm
  * @param {Object} [options]
  * @param {Number|String|null} [options.nlPort=null] The allocated Neural Link bridge port
+ * @param {Number|String|null} [options.cdpPort=null] The allocated DevTools port of the browser the runner opens
  * @returns {Object<String, String>}
  */
-function renderArmMcpConfigs(arm, {nlPort = null} = {}) {
+function renderArmMcpConfigs(arm, {nlPort = null, cdpPort = null} = {}) {
     const {summary}  = getArmDeclaration(arm),
-          servers    = resolveArmMcpServers(arm, nlPort),
+          servers    = resolveArmMcpServers(arm, {nlPort, cdpPort}),
           json       = value => JSON.stringify(value, null, 4) + '\n',
           launchOf   = ({command, args, env}, extras = {}) => ({command, args, ...extras, ...(Object.keys(env).length > 0 ? {env} : {})}),
           tomlKey    = key => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key),
@@ -224,16 +312,15 @@ function renderArmMcpConfigs(arm, {nlPort = null} = {}) {
 }
 
 /**
- * @summary Builds the prompt an arm's agent receives: read the arm's `AGENTS.md` and the task specification, implement, and verify.
- * The specification path is relative to the arm folder the agent starts in.
+ * @summary Builds the prompt an arm's agent receives, the `agentPrompt` of its task with the specification path filled in.
+ * The path is relative to the arm folder the agent starts in.
  * @param {String} arm
  * @returns {String}
  */
 export function buildArmPrompt(arm) {
-    const {promptPath} = TASK_DECLARATIONS[getArmDeclaration(arm).task],
-          taskSpec     = path.posix.relative(`agent-benchmarks/arms/${arm}`, promptPath);
+    const {agentPrompt, promptPath} = TASK_DECLARATIONS[getArmDeclaration(arm).task];
 
-    return `Read AGENTS.md and ${taskSpec} first, then implement all requirements in this workspace, start the dev server in the background, verify in the running app, and run the benchmark verification command from AGENTS.md until all assertions pass (exit code 0).`;
+    return agentPrompt.replaceAll('{promptPath}', path.posix.relative(`agent-benchmarks/arms/${arm}`, promptPath));
 }
 
 /**
@@ -1333,34 +1420,40 @@ export async function cleanupStagedCredentials(staged) {
 }
 
 /**
- * @summary Stages an isolated clean-room copy of an arm workspace with collision-free dev and Neural Link ports, and the
+ * @summary Stages an isolated clean-room copy of an arm workspace with collision-free dev, Neural Link and DevTools ports, and the
  * harness MCP configurations generated from the arm's declared servers (see {@link ARM_DECLARATIONS}).
+ * An arm that operates an app (`stack`) also gets a staged copy of that app to serve, with its own `neo-config.json`;
+ * `installDeps` then installs and builds the original first when it is not (see `prepareApp`).
  * Keeps discovery credential-free by default (`stageAuth = false`) and stages credentials only for the selected harness when requested.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.stageRoot]
- * @param {Number} [options.appPort]
+ * @param {Number} [options.appPort] Defaults to the port of the arm's `app`, else any free port
  * @param {Number} [options.nlPort]
+ * @param {Number} [options.cdpPort] Of the browser an operate arm's tools attach to; any free port by default
  * @param {Boolean} [options.installDeps=true]
  * @param {String} [options.rootDir=ROOT_DIR]
  * @param {Object} [options.baseEnv=process.env]
  * @param {String|null} [options.harness=null]
  * @param {Boolean} [options.stageAuth=false]
- * @returns {Promise<{stageRoot: String, armDir: String, appPort: Number, nlPort: Number|null, nlEnv: Object<String, String>, appUrl: String, verifyLogPath: String}>}
- *   `nlEnv` holds the Neural Link port under each variable name the arm's declared MCP servers read it from; it is empty without a bridge
+ * @returns {Promise<{stageRoot: String, armDir: String, appDir: String, appPort: Number, nlPort: Number|null, nlEnv: Object<String, String>, cdpPort: Number|null, cdpUrl: String|null, appUrl: String, verifyLogPath: String}>}
+ *   `appDir` is the folder the dev server runs in (`armDir` for an arm that builds). `nlEnv` holds the Neural Link port under each
+ *   variable name the arm's declared MCP servers read it from; it is empty without a bridge. `cdpPort` and `cdpUrl` are `null` for an
+ *   arm that builds. For an operate arm `appUrl` is the page with fixed targets, the one the runner opens.
  */
 export async function stageArmWorkspace({
     arm,
     stageRoot,
     appPort,
     nlPort,
+    cdpPort,
     installDeps = true,
     rootDir     = ROOT_DIR,
     baseEnv     = process.env,
     harness     = null,
     stageAuth   = false
 }) {
-    const {app, neuralLink} = getArmDeclaration(arm);
+    const {app, neuralLink, stack} = getArmDeclaration(arm);
 
     let resolvedStageRoot = stageRoot
         ? path.resolve(stageRoot)
@@ -1403,11 +1496,20 @@ export async function stageArmWorkspace({
         await fs.ensureSymlink(rootNodeModules, stageNodeModules, 'dir');
     }
 
-    const resolvedAppPort = await allocateFreePort(appPort ?? app.defaultPort),
+    // an arm that builds serves its own workspace, an arm that operates serves a copy of the app it operates
+    let appDir = armDir;
+    if (stack) {
+        if (installDeps) {
+            await prepareApp(stack, {rootDir});
+        }
+        appDir = await stageApp(stack, {rootDir, stageRoot: resolvedStageRoot});
+    }
+
+    const resolvedAppPort = await allocateFreePort(appPort ?? app?.defaultPort ?? 0),
           pkgJsonPath     = path.join(armDir, 'package.json'),
           agentsMdPath    = path.join(armDir, 'AGENTS.md');
 
-    if (resolvedAppPort !== app.defaultPort) {
+    if (app && resolvedAppPort !== app.defaultPort) {
         const pkg = await fs.readJson(pkgJsonPath);
         pkg.scripts = {...pkg.scripts, [app.startScript]: app.startCommand.replaceAll('{port}', String(resolvedAppPort))};
         await fs.writeJson(pkgJsonPath, pkg, {spaces: 4});
@@ -1424,13 +1526,16 @@ export async function stageArmWorkspace({
     if (neuralLink) {
         resolvedNlPort = await allocateFreePort(nlPort ?? neuralLink.defaultPort);
 
-        const neoConfigPath = path.join(armDir, neuralLink.neoConfigPath),
+        const neoConfigPath = path.join(appDir, neuralLink.neoConfigPath),
               neoConfig     = await fs.readJson(neoConfigPath);
+        neoConfig.useAiClient   = neuralLink.useAiClient;
         neoConfig.neuralLinkUrl = `ws://127.0.0.1:${resolvedNlPort}`;
         await fs.writeJson(neoConfigPath, neoConfig, {spaces: 4});
     }
 
-    for (const [configPath, content] of Object.entries(renderArmMcpConfigs(arm, {nlPort: resolvedNlPort}))) {
+    const resolvedCdpPort = stack ? await allocateFreePort(cdpPort ?? 0) : null;
+
+    for (const [configPath, content] of Object.entries(renderArmMcpConfigs(arm, {nlPort: resolvedNlPort, cdpPort: resolvedCdpPort}))) {
         await fs.outputFile(path.join(armDir, configPath), content, 'utf8');
     }
 
@@ -1479,15 +1584,20 @@ export async function stageArmWorkspace({
           ];
     await fs.writeFile(path.join(codexHomeDir, 'config.toml'), codexConfigLines.join('\n'), 'utf8');
 
-    const appUrl        = `http://localhost:${resolvedAppPort}${app.urlPath}`,
+    const appUrl        = stack
+              ? `http://127.0.0.1:${resolvedAppPort}${APPS[stack].path}?${FIXED_TARGETS_QUERY}`
+              : `http://localhost:${resolvedAppPort}${app.urlPath}`,
           verifyLogPath = path.join(resolvedStageRoot, 'agent-benchmarks/results', `${arm}-verify-runs.jsonl`);
 
     const stagedResult = {
         stageRoot: resolvedStageRoot,
         armDir,
+        appDir,
         appPort  : resolvedAppPort,
         nlPort   : resolvedNlPort,
-        nlEnv    : Object.assign({}, ...resolveArmMcpServers(arm, resolvedNlPort).map(server => server.env)),
+        nlEnv    : Object.assign({}, ...resolveArmMcpServers(arm, {nlPort: resolvedNlPort}).map(server => server.env)),
+        cdpPort  : resolvedCdpPort,
+        cdpUrl   : resolvedCdpPort ? `http://127.0.0.1:${resolvedCdpPort}` : null,
         appUrl,
         verifyLogPath,
         geminiIsolationDir,
@@ -1508,8 +1618,8 @@ export async function stageArmWorkspace({
 
 /**
  * @summary Builds the clean-room child process environment for a staged arm workspace, injecting isolated ports (the Neural Link
- * port under each variable of `staged.nlEnv`), Gemini CLI and Codex CLI (`CODEX_HOME`) config paths, and container `--sandbox`
- * forwarding while stripping host passthrough.
+ * port under each variable of `staged.nlEnv`), the DevTools endpoint of an operate arm's browser as `AGENT_BENCH_CDP_URL`,
+ * Gemini CLI and Codex CLI (`CODEX_HOME`) config paths, and container `--sandbox` forwarding while stripping host passthrough.
  * @param {Object} staged Result from `stageArmWorkspace`.
  * @param {Object} [baseEnv=process.env]
  * @returns {Object}
@@ -1530,6 +1640,7 @@ export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
     return sanitizeCleanRoomEnv(baseEnv, {
         PORT                           : String(staged.appPort),
         ...nlEnv,
+        ...(staged.cdpUrl ? {AGENT_BENCH_CDP_URL: staged.cdpUrl} : {}),
         ...(staged.geminiHomeDir ? {GEMINI_CLI_HOME: staged.geminiHomeDir} : {}),
         ...(staged.geminiSystemDefaultsPath ? {GEMINI_CLI_SYSTEM_DEFAULTS_PATH: staged.geminiSystemDefaultsPath} : {}),
         ...(staged.geminiSystemSettingsPath ? {GEMINI_CLI_SYSTEM_SETTINGS_PATH: staged.geminiSystemSettingsPath} : {}),
@@ -1549,6 +1660,7 @@ export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
  * @param {String} options.arm
  * @param {String} options.armDir
  * @param {Number|String|null} [options.nlPort=null]
+ * @param {Number|String|null} [options.cdpPort=null] The staged DevTools port of an operate arm: Playwright MCP's `--cdp-endpoint` carries it
  * @param {Object} [options.env=process.env]
  * @param {String} [options.codexBin='codex']
  * @param {Number} [options.timeoutMs=15000]
@@ -1558,12 +1670,13 @@ export async function verifyCodexMcpPreflight({
     arm,
     armDir,
     nlPort    = null,
+    cdpPort   = null,
     env       = process.env,
     codexBin  = 'codex',
     timeoutMs = 15000
 }) {
     const expected            = expectedArmMcpServers(arm),
-          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort}),
+          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort, cdpPort}),
           declaredServers     = ARM_DECLARATIONS[arm].mcpServers;
     let stdout = '';
 
@@ -1968,6 +2081,7 @@ async function terminatePortListeners(port, timeoutMs = 3000) {
 /**
  * @summary Runs the acceptance suite of the arm's task (`verifySpec` in {@link TASK_DECLARATIONS}) against a running arm server,
  * records pass/fail and duration, and optionally appends a verification record (`recordType`) to `verifyLogPath`.
+ * Rejects an arm whose task has no such suite: the runner scores it itself, from the page its agent operated.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.url='http://localhost:8080']
@@ -1985,8 +2099,14 @@ export async function runArmVerification({
     rootDir       = ROOT_DIR,
     recordType    = 'benchmark_verification'
 }) {
-    const {verifySpec} = TASK_DECLARATIONS[getArmDeclaration(arm).task],
+    const {task}       = getArmDeclaration(arm),
+          {verifySpec} = TASK_DECLARATIONS[task],
           start        = Date.now();
+
+    if (!verifySpec) {
+        throw new Error(`The ${task} task is scored by the runner, so ${arm} has no acceptance suite to verify against`);
+    }
+
     let   pass  = false,
         output  = '';
 
@@ -2130,7 +2250,98 @@ export function buildAgentSpawnSpec({
 }
 
 /**
+ * @summary Loads the checker module a task declares, which scores the page an agent operated (see {@link TASK_DECLARATIONS}).
+ * @param {String} task A key of {@link TASK_DECLARATIONS}
+ * @param {String} [rootDir=ROOT_DIR]
+ * @returns {Promise<{checkOperateEndState: function({page: Object, stack: String}): Promise<Object>, readGridState: function(Object, String): Promise<Object>}>}
+ */
+function loadChecker(task, rootDir = ROOT_DIR) {
+    return import(pathToFileURL(path.join(rootDir, TASK_DECLARATIONS[task].checker)).href);
+}
+
+/**
+ * @summary Opens the browser session of an operate run: serves the staged app, launches one headless Chromium on the staged DevTools
+ * port, opens the app page with fixed targets, and waits until its grid is up. Closes what it opened when one of the steps fails.
+ * @param {Object} options
+ * @param {Object} options.staged Result from `stageArmWorkspace`
+ * @param {String} options.stack The stack of the app, a key of `APPS`
+ * @param {{readGridState: function(Object, String): Promise<Object>}} options.checker The checker module of the task
+ * @param {Object} options.env The environment of the dev server
+ * @param {Number} [options.gridTimeoutMs=30000]
+ * @returns {Promise<{server: Object, context: Object, page: Object}>} The dev server process, the browser's one context, and the app page
+ */
+async function openOperateSession({staged, stack, checker, env, gridTimeoutMs = 30000}) {
+    const session = {server: null, context: null, page: null};
+
+    try {
+        session.server  = await startServer(stack, {cwd: staged.appDir, port: staged.appPort, env});
+        session.context = await launchBrowser({cdpPort: staged.cdpPort});
+        session.page    = await openAppPage(session.context, staged.appUrl);
+
+        const deadline = Date.now() + gridTimeoutMs;
+
+        while ((await checker.readGridState(session.page, stack)).gridRowCount === null) {
+            if (Date.now() > deadline) {
+                throw new Error(`The ${stack} app is open at ${staged.appUrl}, but its grid did not come up within ${gridTimeoutMs} ms`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+    } catch (error) {
+        await closeOperateSession(session);
+        throw error;
+    }
+
+    return session;
+}
+
+/**
+ * @summary Closes the browser of an operate run, and stops the dev server with everything it started.
+ * @param {{server?: Object|null, context?: Object|null}} session From `openOperateSession`, possibly half opened
+ * @returns {Promise<void>}
+ */
+async function closeOperateSession({server, context}) {
+    await context?.close().catch(() => {});
+    await stopServer(server);
+}
+
+/**
+ * @summary Scores an operate run: reads its end state from the page the agent operated and returns the `benchmark_verification`
+ * record for the run's verify log, where `pass` means every operation of the task passed. A page the agent closed cannot be read:
+ * it scores no operation and the record carries the reason as `error`.
+ * @param {Object} options
+ * @param {String} options.arm
+ * @param {String} options.stack
+ * @param {{page: Object}} options.session From `openOperateSession`
+ * @param {{checkOperateEndState: function({page: Object, stack: String}): Promise<Object>}} options.checker The checker module of the task
+ * @returns {Promise<{type: String, timestamp: String, arm: String, pass: Boolean, score: Number, results: Object, durationMs: Number, error?: String}>}
+ */
+async function scoreOperateRun({arm, stack, session, checker}) {
+    const start = Date.now();
+    let verdict;
+
+    try {
+        verdict = await checker.checkOperateEndState({page: session.page, stack});
+    } catch (error) {
+        verdict = {results: {}, passed: 0, total: 0, score: 0, error: redactCredentials(error.message)};
+    }
+
+    return {
+        type      : 'benchmark_verification',
+        timestamp : new Date().toISOString(),
+        arm,
+        pass      : !verdict.error && verdict.passed === verdict.total,
+        score     : verdict.score,
+        results   : verdict.results,
+        durationMs: Date.now() - start,
+        ...(verdict.error ? {error: verdict.error} : {})
+    };
+}
+
+/**
  * @summary Executes one benchmark arm end-to-end inside an isolated clean-room workspace and returns parsed telemetry.
+ * A build arm is verified by its agent (`--verify-arm`, optionally again after it exits). An operate arm gets a browser: the runner
+ * serves the staged app, opens it headless with a DevTools port (`AGENT_BENCH_CDP_URL` in the agent's environment, and the endpoint
+ * its MCP server attaches to), and scores the page itself once the agent exits, appending the verdict to the arm's verify log.
  * @param {Object} options
  * @param {String} options.arm
  * @param {String} [options.harness='claude-code']
@@ -2140,6 +2351,7 @@ export function buildAgentSpawnSpec({
  * @param {Number} [options.timeoutMs=900000]
  * @param {Number} [options.appPort]
  * @param {Number} [options.nlPort]
+ * @param {Number} [options.cdpPort]
  * @param {Boolean} [options.keepStage=false]
  * @param {Boolean} [options.installDeps=true]
  * @param {Boolean} [options.sandbox=false]
@@ -2157,6 +2369,7 @@ export async function runCleanRoomArm({
     timeoutMs                = 900000,
     appPort,
     nlPort,
+    cdpPort,
     keepStage                = false,
     installDeps              = true,
     sandbox                  = false,
@@ -2180,7 +2393,8 @@ export async function runCleanRoomArm({
           outVerifyLogPath         = path.join(resolvedOutDir, `${arm}-verify-runs.jsonl`),
           outPostExitVerifyLogPath = path.join(resolvedOutDir, `${arm}-post-exit-verify.jsonl`);
 
-    const staged               = await stageArmWorkspace({arm, appPort, nlPort, installDeps, baseEnv, harness, stageAuth: false}),
+    const staged               = await stageArmWorkspace({arm, appPort, nlPort, cdpPort, installDeps, baseEnv, harness, stageAuth: false}),
+          {task, stack}        = ARM_DECLARATIONS[arm],
           stagedTranscriptPath = path.join(staged.stageRoot, `${arm}-live-transcript.jsonl`),
           prompt               = buildArmPrompt(arm),
           childEnv             = buildCleanRoomChildEnv(staged, baseEnv);
@@ -2197,6 +2411,7 @@ export async function runCleanRoomArm({
 
     let child             = null,
         runnerServerProc  = null,
+        session           = null,
         writeChain        = Promise.resolve(),
         stdoutBuf         = '',
         stderrBuf         = '',
@@ -2240,6 +2455,7 @@ export async function runCleanRoomArm({
                 arm,
                 armDir  : staged.armDir,
                 nlPort  : staged.nlPort,
+                cdpPort : staged.cdpPort,
                 env     : childEnv,
                 codexBin: spawnBin
             });
@@ -2247,6 +2463,12 @@ export async function runCleanRoomArm({
 
         if (!cmd && (harness === 'codex' || harness === 'gemini')) {
             await stageHarnessCredentials(staged, {harness, baseEnv});
+        }
+
+        // an operate arm's app is served and open in a browser before its agent starts, and the runner scores that page once the agent is done
+        const checker = stack ? await loadChecker(task) : null;
+        if (stack) {
+            session = await openOperateSession({staged, stack, checker, env: sanitizeCleanRoomEnv(baseEnv)});
         }
 
         const initialTranscript = cmd
@@ -2343,6 +2565,12 @@ export async function runCleanRoomArm({
             await fs.appendFile(stagedTranscriptPath, JSON.stringify(launchRecord) + '\n', 'utf8');
         }
 
+        // The runner is the verifier of an operate arm: its verdict goes where `--verify-arm` records go, so `pass` and `timeToGreenMs` derive as they do for a build arm
+        if (session && !isLaunchFailure) {
+            await fs.ensureDir(path.dirname(staged.verifyLogPath));
+            await fs.appendFile(staged.verifyLogPath, JSON.stringify(await scoreOperateRun({arm, stack, session, checker})) + '\n', 'utf8');
+        }
+
         // Replace previous trial files in `resolvedOutDir` ONLY after admission and CLI spawn have succeeded
         await fs.ensureDir(resolvedOutDir);
         await fs.copy(stagedTranscriptPath, transcriptPath, {overwrite: true});
@@ -2382,7 +2610,10 @@ export async function runCleanRoomArm({
             } catch {}
         }
 
-        if (postExitVerify && !telemetry.launchFailure) {
+        // no workspace app to check again after an operate arm: its page was scored the moment the agent stopped
+        const postExit = postExitVerify && !stack;
+
+        if (postExit && !telemetry.launchFailure) {
             let listening             = await isPortListening(staged.appPort),
                 serverStartedByRunner = false;
 
@@ -2449,9 +2680,12 @@ export async function runCleanRoomArm({
             telemetry,
             transcriptPath,
             verifyLogPath        : outVerifyLogPath,
-            postExitVerifyLogPath: postExitVerify ? outPostExitVerifyLogPath : null
+            postExitVerifyLogPath: postExit ? outPostExitVerifyLogPath : null
         };
     } finally {
+        if (session) {
+            await closeOperateSession(session);
+        }
         if (runnerServerProc?.pid) {
             try { process.kill(-runnerServerProc.pid, 'SIGTERM'); } catch {}
         }
@@ -2465,6 +2699,9 @@ export async function runCleanRoomArm({
         if (staged.nlPort) {
             await terminatePortListeners(staged.nlPort);
         }
+        if (staged.cdpPort) {
+            await terminatePortListeners(staged.cdpPort);
+        }
         await cleanupStagedCredentials(staged);
         if (!keepStage) {
             await fs.remove(staged.stageRoot);
@@ -2474,13 +2711,17 @@ export async function runCleanRoomArm({
 
 /**
  * @summary Builds a structured comparison report object across the supplied comparable arm telemetry entries.
+ * `task` names the tasks all the supplied arms ran, comparable or not: the build task for an arm no declaration knows
+ * (a replayed transcript) and when there is none.
  * @param {Array<Object>} armResults
  * @returns {{generatedAt: String, task: String, arms: Array<Object>}}
  */
 export function buildComparisonReport(armResults = []) {
+    const tasks = [...new Set(armResults.map(entry => Object.hasOwn(ARM_DECLARATIONS, entry?.arm) ? ARM_DECLARATIONS[entry.arm].task : BUILD_TASK))];
+
     return {
         generatedAt: new Date().toISOString(),
-        task       : BUILD_TASK,
+        task       : tasks.length > 0 ? tasks.join(', ') : BUILD_TASK,
         arms       : armResults
             .filter(entry => entry?.comparable !== false)
             .map(entry => redactDiagnosticValue(entry))
@@ -2488,13 +2729,13 @@ export function buildComparisonReport(armResults = []) {
 }
 
 /**
- * @summary Formats a 3-arm comparison report as a Markdown table including harness, model, and framework versions.
+ * @summary Formats an arm comparison report as a Markdown table including harness, model, and framework versions.
  * @param {{generatedAt: String, task: String, arms: Array<Object>}} report
  * @returns {String}
  */
 export function formatComparisonMarkdown(report) {
     const header = [
-        `# 3-Arm Coding-Agent Benchmark Report — \`${report.task}\``,
+        `# Coding-Agent Benchmark Report — \`${report.task}\``,
         '',
         `Generated: \`${report.generatedAt}\``,
         '',
@@ -2542,6 +2783,7 @@ async function writeComparisonReport(armResults, outDir) {
 /**
  * @summary CLI entrypoint for verifying an arm, running clean-room benchmark arms (`--run-arm` / `--run-all`),
  * or aggregating transcript telemetry (`--from-transcript` / the `transcriptFlag` of each arm, e.g. `--arm-a-transcript`) into JSON + Markdown reports.
+ * `--run-all` and the default arms of `--preflight-codex` are the arms of one task: `--task <name>`, the build task by default.
  */
 async function main() {
     const args    = process.argv.slice(2),
@@ -2562,7 +2804,15 @@ async function main() {
           url        = getFlag('--url') || 'http://localhost:8080',
           outDir     = path.resolve(ROOT_DIR, getFlag('--out-dir') || 'agent-benchmarks/results'),
           harnessOpt = getFlag('--harness'),
-          modelOpt   = getFlag('--model');
+          modelOpt   = getFlag('--model'),
+          taskOpt    = getFlag('--task') || BUILD_TASK,
+          taskArms   = ARMS.filter(arm => ARM_DECLARATIONS[arm].task === taskOpt);
+
+    if (!Object.hasOwn(TASK_DECLARATIONS, taskOpt)) {
+        console.error(`--task takes one of ${Object.keys(TASK_DECLARATIONS).join(', ')}, got '${taskOpt}'`);
+        process.exitCode = 1;
+        return;
+    }
 
     if (verifyArm) {
         const verifyLogPath = getFlag('--verify-log')
@@ -2575,8 +2825,8 @@ async function main() {
 
     if (args.includes('--preflight-codex')) {
         const targetArms = args.includes('--run-all')
-            ? [...ARMS]
-            : (getAllFlags('--run-arm').length > 0 ? getAllFlags('--run-arm') : [...ARMS]);
+            ? taskArms
+            : (getAllFlags('--run-arm').length > 0 ? getAllFlags('--run-arm') : taskArms);
         const codexBin = getFlag('--codex-bin') || 'codex',
               results  = [];
 
@@ -2585,6 +2835,7 @@ async function main() {
                 arm,
                 appPort    : getFlag('--app-port') ? Number(getFlag('--app-port')) : undefined,
                 nlPort     : getFlag('--nl-port')  ? Number(getFlag('--nl-port'))  : undefined,
+                cdpPort    : getFlag('--cdp-port') ? Number(getFlag('--cdp-port')) : undefined,
                 installDeps: !args.includes('--no-install'),
                 stageAuth  : false
             });
@@ -2594,6 +2845,7 @@ async function main() {
                     arm,
                     armDir  : staged.armDir,
                     nlPort  : staged.nlPort,
+                    cdpPort : staged.cdpPort,
                     env     : childEnv,
                     codexBin
                 });
@@ -2614,7 +2866,7 @@ async function main() {
         return;
     }
 
-    const runArms = args.includes('--run-all') ? [...ARMS] : getAllFlags('--run-arm');
+    const runArms = args.includes('--run-all') ? taskArms : getAllFlags('--run-arm');
     if (runArms.length > 0) {
         const resolvedHarness = harnessOpt || (modelOpt?.startsWith('gemini') ? 'gemini' : 'claude-code'),
               codexBin        = getFlag('--codex-bin') || 'codex',
@@ -2642,6 +2894,7 @@ async function main() {
                           timeoutMs     : getFlag('--timeout-ms') ? Number(getFlag('--timeout-ms')) : 900000,
                           appPort       : getFlag('--app-port')   ? Number(getFlag('--app-port'))   : undefined,
                           nlPort        : getFlag('--nl-port')    ? Number(getFlag('--nl-port'))    : undefined,
+                          cdpPort       : getFlag('--cdp-port')   ? Number(getFlag('--cdp-port'))   : undefined,
                           keepStage     : args.includes('--keep-stage'),
                           installDeps   : !args.includes('--no-install'),
                           sandbox       : args.includes('--sandbox'),

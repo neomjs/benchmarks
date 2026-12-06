@@ -1,17 +1,28 @@
-import {test, expect, chromium} from '@playwright/test';
-import {execFile, spawn}        from 'node:child_process';
-import fs                       from 'fs-extra';
-import net                      from 'node:net';
-import path                     from 'node:path';
-import {promisify}              from 'node:util';
-import {isAgentTranscriptEvent} from './runner/runAgentBenchmark.mjs';
-import {checkOperateEndState, readGridState} from './tasks/operate-interactive-benchmark/checker.mjs';
-import {FIXED_TARGETS_QUERY, OPERATIONS}     from './tasks/operate-interactive-benchmark/operations.mjs';
+import {test, expect}        from '@playwright/test';
+import {execFile, spawn}     from 'node:child_process';
+import fs                    from 'fs-extra';
+import os                    from 'node:os';
+import path                  from 'node:path';
+import {promisify}           from 'node:util';
+import {
+    ARM_DECLARATIONS,
+    ARMS,
+    OPERATE_TASK,
+    allocateFreePort,
+    isAgentTranscriptEvent,
+    readVerificationRuns,
+    stageArmWorkspace
+} from './runner/runAgentBenchmark.mjs';
+import {APPS, launchBrowser, openAppPage, prepareApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
+import {checkOperateEndState, readGridState}                                   from './tasks/operate-interactive-benchmark/checker.mjs';
+import {FIXED_TARGETS_QUERY, OPERATIONS, STACKS}                               from './tasks/operate-interactive-benchmark/operations.mjs';
 
 /**
- * The `operate-interactive-benchmark` task: the three interactive benchmark apps, their fixed-target mode, the checker
- * and the scripted (no-model) operator. Per stack the spec serves the app, opens it in a headless Chromium with a
- * DevTools port and lets `scripted-run.mjs` operate it over CDP, the way an arm's tools reach a page.
+ * The `operate-interactive-benchmark` task: the three interactive benchmark apps, their fixed-target mode, the checker,
+ * the scripted (no-model) operator, and the runner that serves, opens and scores the apps of the four operate arms.
+ * Per stack the first part serves the app, opens it in a headless Chromium with a DevTools port and lets `scripted-run.mjs`
+ * operate it over CDP, the way an arm's tools reach a page. The second part has the runner do all of that per run, from a staged
+ * copy of the app, for each operate arm.
  *
  *     npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs
  *
@@ -21,117 +32,9 @@ import {FIXED_TARGETS_QUERY, OPERATIONS}     from './tasks/operate-interactive-b
 
 const execFileAsync = promisify(execFile),
       ROOT_DIR      = path.resolve(import.meta.dirname, '..'),
-      SCRIPTED_RUN  = path.join(ROOT_DIR, 'agent-benchmarks/tasks/operate-interactive-benchmark/scripted-run.mjs');
-
-/**
- * @summary How to prepare and serve each app. `install` is the npm command that installs its dependencies, `built` a file
- * its build leaves behind (the Neo app does not run without it), `serve` the npm arguments of its dev server for a port.
- * @type {Readonly<Object<String, {dir: String, path: String, install: String, built?: String, serve: function(Number): String[]}>>}
- */
-const APPS = Object.freeze({
-    neo: {
-        dir    : 'apps/interactive-benchmark-neo',
-        path   : '/apps/benchmarks/index.html',
-        install: 'install',
-        built  : 'resources/theme-map.json',
-        serve  : port => ['run', 'server-start:headless', '--', '--port', String(port), '--host', '127.0.0.1']
-    },
-    react: {
-        dir    : 'apps/interactive-benchmark-react',
-        path   : '/',
-        install: 'ci',
-        serve  : port => ['run', 'dev', '--', '--port', String(port), '--strictPort', '--host', '127.0.0.1']
-    },
-    angular: {
-        dir    : 'apps/interactive-benchmark-angular',
-        path   : '/',
-        install: 'ci',
-        serve  : port => ['run', 'start', '--', '--port', String(port), '--host', '127.0.0.1']
-    }
-});
-
-/**
- * @summary Allocates an ephemeral free TCP port on 127.0.0.1.
- * @returns {Promise<Number>}
- */
-async function getFreePort() {
-    return new Promise((resolve, reject) => {
-        const srv = net.createServer();
-        srv.listen(0, '127.0.0.1', () => {
-            const {port} = srv.address();
-            srv.close(err => err ? reject(err) : resolve(port));
-        });
-    });
-}
-
-/**
- * @summary Installs an app's dependencies and builds the Neo app when they are missing.
- * @param {{dir: String, install: String, built?: String}} app
- */
-async function prepareApp({dir, install, built}) {
-    const cwd = path.join(ROOT_DIR, dir),
-          npm = (...args) => execFileAsync('npm', args, {cwd, maxBuffer: 64 * 1024 * 1024});
-
-    if (!await fs.pathExists(path.join(cwd, 'node_modules'))) {
-        await npm(install, '--no-audit', '--no-fund');
-    }
-
-    if (built && !await fs.pathExists(path.join(cwd, built))) {
-        await npm('run', 'build-all', '--', '-l', 'no');
-    }
-}
-
-/**
- * @summary Starts an app's dev server in its own process group and waits until it answers 200.
- * @param {{dir: String, path: String, serve: function(Number): String[]}} app
- * @param {Number} port
- * @returns {Promise<import('node:child_process').ChildProcess>}
- */
-async function startServer({dir, path: appPath, serve}, port) {
-    const child = spawn('npm', serve(port), {cwd: path.join(ROOT_DIR, dir), detached: true, stdio: ['ignore', 'pipe', 'pipe']});
-    let log = '';
-
-    child.stdout.on('data', chunk => { log = (log + chunk.toString('utf8')).slice(-4000); });
-    child.stderr.on('data', chunk => { log = (log + chunk.toString('utf8')).slice(-4000); });
-
-    const deadline = Date.now() + 240000;
-
-    while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
-            throw new Error(`Dev server of ${dir} exited with ${child.exitCode}. Log:\n${log}`);
-        }
-
-        try {
-            if ((await fetch(`http://127.0.0.1:${port}${appPath}`)).status === 200) {
-                return child;
-            }
-        } catch {
-            // still booting
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 250));
-    }
-
-    await stopServer(child);
-    throw new Error(`Dev server of ${dir} did not answer 200 on port ${port}. Log:\n${log}`);
-}
-
-/**
- * @summary Stops a dev server and everything it started.
- * @param {import('node:child_process').ChildProcess} [child]
- */
-async function stopServer(child) {
-    if (!child || child.exitCode !== null) {
-        return;
-    }
-
-    const exited = new Promise(resolve => child.once('exit', resolve)),
-          killer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 5000);
-
-    try { process.kill(-child.pid, 'SIGTERM'); } catch {}
-    await exited;
-    clearTimeout(killer);
-}
+      RUNNER        = path.join(ROOT_DIR, 'agent-benchmarks/runner/runAgentBenchmark.mjs'),
+      SCRIPTED_RUN  = path.join(ROOT_DIR, 'agent-benchmarks/tasks/operate-interactive-benchmark/scripted-run.mjs'),
+      OPERATE_ARMS  = ARMS.filter(arm => ARM_DECLARATIONS[arm].task === OPERATE_TASK);
 
 /**
  * @summary Runs the scripted operator against the browser at `cdpUrl`.
@@ -152,7 +55,7 @@ async function runScriptedOperator(cdpUrl, args = []) {
     });
 }
 
-for (const [stack, app] of Object.entries(APPS)) {
+for (const stack of Object.keys(APPS)) {
     test.describe(`operate-interactive-benchmark: ${stack}`, () => {
         test.describe.configure({mode: 'serial'});
 
@@ -166,32 +69,25 @@ for (const [stack, app] of Object.entries(APPS)) {
          * @returns {Promise<import('@playwright/test').Page>}
          */
         async function openApp({fixed = true} = {}) {
-            const page = await context.newPage();
-
             pageErrors = [];
-            page.on('pageerror', error => pageErrors.push(error.message));
-            await page.goto(baseUrl + (fixed ? `?${FIXED_TARGETS_QUERY}` : ''));
-            await page.getByRole('button', {name: OPERATIONS[0].button, exact: true}).waitFor();
 
-            return page;
+            return openAppPage(context, baseUrl + (fixed ? `?${FIXED_TARGETS_QUERY}` : ''), {
+                onPage: page => page.on('pageerror', error => pageErrors.push(error.message))
+            });
         }
 
         test.beforeAll(async () => {
             test.setTimeout(600000);
 
-            await prepareApp(app);
+            await prepareApp(stack, {rootDir: ROOT_DIR});
 
-            const port    = await getFreePort(),
-                  cdpPort = await getFreePort();
+            const port    = await allocateFreePort(0),
+                  cdpPort = await allocateFreePort(0);
 
-            server  = await startServer(app, port);
-            baseUrl = `http://127.0.0.1:${port}${app.path}`;
+            server  = await startServer(stack, {cwd: path.join(ROOT_DIR, APPS[stack].dir), port});
+            baseUrl = `http://127.0.0.1:${port}${APPS[stack].path}`;
             cdpUrl  = `http://127.0.0.1:${cdpPort}`;
-            context = await chromium.launchPersistentContext('', {
-                args    : [`--remote-debugging-port=${cdpPort}`],
-                headless: true,
-                viewport: {width: 1280, height: 800}
-            });
+            context = await launchBrowser({cdpPort});
         });
 
         test.afterAll(async () => {
@@ -264,3 +160,189 @@ for (const [stack, app] of Object.entries(APPS)) {
         });
     });
 }
+
+/**
+ * @summary Runs the runner CLI for one operate arm with the scripted operator as its agent (`--cmd`).
+ * @param {Object} options
+ * @param {String} options.arm
+ * @param {String} options.outDir
+ * @param {Number} options.runs
+ * @param {String[]} [options.operatorArgs] Arguments of the scripted operator, such as `--skip=swap`
+ * @param {String} [options.cmd] Replaces the scripted operator
+ * @returns {Promise<void>}
+ */
+async function runOperateArm({arm, outDir, runs, operatorArgs = [], cmd = `node '${SCRIPTED_RUN}' ${operatorArgs.join(' ')}`}) {
+    await execFileAsync(
+        process.execPath,
+        [RUNNER, '--run-arm', arm, '--cmd', cmd, '--runs', String(runs), '--no-install', '--out-dir', outDir],
+        {cwd: ROOT_DIR, env: process.env, maxBuffer: 64 * 1024 * 1024}
+    );
+}
+
+/**
+ * @summary Reads what one run of an arm left in its run folder: its manifest, and the runner's verdict of the page.
+ * @param {String} outDir
+ * @param {String} arm
+ * @param {Number} run
+ * @returns {Promise<{manifest: Object, verdicts: Object[]}>}
+ */
+async function readRun(outDir, arm, run) {
+    const runDir = path.join(outDir, arm, `run-${run}`);
+
+    return {
+        manifest: await fs.readJson(path.join(runDir, 'manifest.json')),
+        verdicts: await readVerificationRuns(path.join(runDir, `${arm}-verify-runs.jsonl`))
+    };
+}
+
+test.describe('operate-interactive-benchmark: the runner serves, opens and scores the app of every operate arm', () => {
+    test.describe.configure({mode: 'serial'});
+
+    let tempRoot;
+
+    test.beforeAll(() => {
+        tempRoot = path.join(os.tmpdir(), `neo-operate-runner-${Date.now()}`);
+    });
+
+    test.afterAll(async () => {
+        await fs.remove(tempRoot);
+    });
+
+    test('the four operate arms are declared, and each operates an app of the task and has an agent prompt for it', () => {
+        expect(OPERATE_ARMS).toEqual(['operate-neo-neural-link', 'operate-neo-dom', 'operate-react-dom', 'operate-angular-dom']);
+        expect(Object.keys(APPS)).toEqual(Object.keys(STACKS));
+
+        for (const arm of OPERATE_ARMS) {
+            expect(Object.keys(APPS), arm).toContain(ARM_DECLARATIONS[arm].stack);
+        }
+    });
+
+    for (const arm of OPERATE_ARMS) {
+        test(`${arm}: with the scripted operator every run passes, and --skip=swap fails swap and only it`, async () => {
+            test.setTimeout(600000);
+
+            await prepareApp(ARM_DECLARATIONS[arm].stack, {rootDir: ROOT_DIR});
+
+            const outDir  = path.join(tempRoot, arm),
+                  skipDir = path.join(tempRoot, `${arm}-skip-swap`);
+
+            await runOperateArm({arm, outDir, runs: 2});
+
+            for (const run of [1, 2]) {
+                const {manifest, verdicts} = await readRun(outDir, arm, run);
+
+                expect(manifest, `run ${run}`).toMatchObject({task: OPERATE_TASK, arm, run, runs: 2, pass: true, runOutcome: 'passed'});
+                expect(manifest.timeToGreenMs, `run ${run}`).toBeGreaterThanOrEqual(0);
+                expect(verdicts, `run ${run}`).toHaveLength(1);
+                expect(verdicts[0], `run ${run}`).toMatchObject({type: 'benchmark_verification', arm, pass: true, score: 1});
+                expect(Object.entries(verdicts[0].results).map(([id, result]) => [id, result.pass]), `run ${run}`).toEqual(
+                    OPERATIONS.map(({id}) => [id, true])
+                );
+            }
+
+            await runOperateArm({arm, outDir: skipDir, runs: 1, operatorArgs: ['--skip=swap']});
+
+            const {manifest, verdicts} = await readRun(skipDir, arm, 1);
+
+            expect(manifest).toMatchObject({task: OPERATE_TASK, arm, pass: false, runOutcome: 'task_failed', timeToGreenMs: null});
+            expect(verdicts).toHaveLength(1);
+            expect(verdicts[0]).toMatchObject({pass: false, score: 0.75});
+            expect(Object.fromEntries(Object.entries(verdicts[0].results).map(([id, result]) => [id, result.pass]))).toEqual(
+                {create: true, swap: false, remove: true, select: true}
+            );
+        });
+    }
+
+    test('an agent that closes the page it operated is scored as failing every operation, with the reason', async () => {
+        test.setTimeout(300000);
+
+        const arm    = 'operate-react-dom',
+              outDir = path.join(tempRoot, 'closed-page'),
+              closer = [
+                  'const {chromium} = require("@playwright/test");',
+                  'chromium.connectOverCDP(process.env.AGENT_BENCH_CDP_URL).then(async browser => {',
+                  '    for (const context of browser.contexts()) for (const page of context.pages()) await page.close();',
+                  '    await browser.close();',
+                  '});'
+              ].join(' ');
+
+        await prepareApp(ARM_DECLARATIONS[arm].stack, {rootDir: ROOT_DIR});
+        await runOperateArm({arm, outDir, runs: 1, cmd: `node -e '${closer}'`});
+
+        const {manifest, verdicts} = await readRun(outDir, arm, 1);
+
+        expect(manifest).toMatchObject({task: OPERATE_TASK, arm, pass: false, runOutcome: 'task_failed'});
+        expect(verdicts).toHaveLength(1);
+        expect(verdicts[0]).toMatchObject({pass: false, score: 0, results: {}});
+        expect(verdicts[0].error).toMatch(/closed/i);
+    });
+
+    test('the browser is headless and no dev server is told to open one', async () => {
+        test.setTimeout(300000);
+
+        const arm       = 'operate-neo-dom',
+              outDir    = path.join(tempRoot, 'headless'),
+              probePath = path.join(tempRoot, 'probe.mjs'),
+              factsPath = path.join(tempRoot, 'facts.json'),
+              probe     = [
+                  "import {execFileSync} from 'node:child_process';",
+                  "import fs              from 'node:fs';",
+                  'const version  = await (await fetch(`${process.env.AGENT_BENCH_CDP_URL}/json/version`)).json(),',
+                  "      commands = execFileSync('ps', ['-axo', 'command'], {encoding: 'utf8'}).split('\\n').filter(line => line.includes(`--port ${process.env.PORT}`));",
+                  "fs.writeFileSync(process.argv[2], JSON.stringify({browser: version.Browser, cdpUrl: process.env.AGENT_BENCH_CDP_URL, port: process.env.PORT, commands}));"
+              ].join('\n');
+
+        // the table the runner serves from: a headless script or a dev server that opens nothing, never `--open`
+        for (const [stack, {serve}] of Object.entries(APPS)) {
+            expect(serve.join(' '), stack).not.toContain('--open');
+        }
+        expect(APPS.neo.serve).toContain('server-start:headless');
+
+        await fs.ensureDir(tempRoot);
+        await fs.writeFile(probePath, probe, 'utf8');
+        await prepareApp(ARM_DECLARATIONS[arm].stack, {rootDir: ROOT_DIR});
+        await runOperateArm({arm, outDir, runs: 1, cmd: `node '${probePath}' '${factsPath}'`});
+
+        // and the run itself: the probe ran while the agent would have, against the live browser and server
+        const facts = await fs.readJson(factsPath);
+
+        expect(facts.browser).toMatch(/^HeadlessChrome\//);
+        expect(facts.cdpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect(facts.commands.length, 'the dev server of the staged app is running on the staged port').toBeGreaterThan(0);
+        expect(facts.commands.filter(command => command.includes('--open'))).toEqual([]);
+    });
+
+    test('a staged Neo app has its own neo-config.json: the Neural Link arm points it at its bridge, the DOM arm sets neither key', async () => {
+        const configPath = 'apps/benchmarks/neo-config.json',
+              original   = await fs.readJson(path.join(ROOT_DIR, APPS.neo.dir, configPath)),
+              staged     = {
+                  neuralLink: await stageArmWorkspace({arm: 'operate-neo-neural-link', installDeps: false}),
+                  dom       : await stageArmWorkspace({arm: 'operate-neo-dom', installDeps: false})
+              };
+
+        try {
+            const neuralLinkConfig = await fs.readJson(path.join(staged.neuralLink.appDir, configPath)),
+                  domConfig        = await fs.readJson(path.join(staged.dom.appDir, configPath));
+
+            expect(neuralLinkConfig.useAiClient).toBe('development');
+            expect(neuralLinkConfig.neuralLinkUrl).toBe(`ws://127.0.0.1:${staged.neuralLink.nlPort}`);
+            expect(neuralLinkConfig).toEqual({...original, useAiClient: 'development', neuralLinkUrl: `ws://127.0.0.1:${staged.neuralLink.nlPort}`});
+
+            expect(Object.keys(domConfig)).not.toContain('useAiClient');
+            expect(Object.keys(domConfig)).not.toContain('neuralLinkUrl');
+            expect(domConfig).toEqual(original);
+            expect(staged.dom.nlPort).toBeNull();
+
+            // the bridge port the staged app connects to is the one the Neural Link server of the arm is started on
+            expect(JSON.parse(await fs.readFile(path.join(staged.neuralLink.armDir, '.mcp.json'), 'utf8')).mcpServers['neural-link'].env).toEqual(
+                {NEO_NL_PORT: String(staged.neuralLink.nlPort)}
+            );
+
+            // each arm serves its own copy: the staged configs are not the original and not each other's
+            expect(staged.neuralLink.appDir).not.toBe(staged.dom.appDir);
+            expect(await fs.readJson(path.join(ROOT_DIR, APPS.neo.dir, configPath))).toEqual(original);
+        } finally {
+            await Promise.all(Object.values(staged).map(({stageRoot}) => fs.remove(stageRoot)));
+        }
+    });
+});
