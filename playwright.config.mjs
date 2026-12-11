@@ -8,8 +8,26 @@ import { defineConfig, devices } from '@playwright/test';
 // require('dotenv').config();
 
 const isReact = process.env.FRAMEWORK === 'react';
-const devBaseURL = isReact ? 'http://localhost:5174' : 'http://localhost:8080';
-const prodBaseURL = isReact ? 'http://localhost:4173' : 'http://localhost:8080/dist/production/';
+
+/**
+ * @summary Resolves the Neo dev server port: 8080, or `NEO_BENCHMARK_PORT` when another server holds 8080.
+ * A set value outside 1–65535 throws: a typo must never fall back to 8080, where `ensurePortsFree` stops that server.
+ * @param {String} [value]
+ * @returns {Number}
+ */
+export function resolveNeoPort(value) {
+  if (value === undefined || value === '') return 8080;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`NEO_BENCHMARK_PORT must be an integer from 1 to 65535, got "${value}"`);
+  }
+  return port;
+}
+
+export const neoPort = resolveNeoPort(process.env.NEO_BENCHMARK_PORT);
+const neoOrigin = `http://localhost:${neoPort}`;
+const devBaseURL = isReact ? 'http://localhost:5174' : neoOrigin;
+const prodBaseURL = isReact ? 'http://localhost:4173' : `${neoOrigin}/dist/production/`;
 
 /**
  * @see https://playwright.dev/docs/test-configuration
@@ -140,8 +158,8 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
       },
       'neo': {
-        command: `npm --prefix apps/${app === 'bigData' ? 'bigData/neo' : 'interactive-benchmark-neo'} run server-start:headless`,
-        url: 'http://localhost:8080',
+        command: `npm --prefix apps/${app === 'bigData' ? 'bigData/neo' : 'interactive-benchmark-neo'} run server-start:headless -- --port ${neoPort}`,
+        url: neoOrigin,
         reuseExistingServer: !process.env.CI,
       },
       'react': app === 'bigData' ? [

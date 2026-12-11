@@ -5,28 +5,28 @@
 | Browser | Mode | Total Time (ms) | | | UI Update Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev | Min | Max | Avg ± StdDev |
-| Chromium | prod | 1846.90 | 2769.70 | 2070.16 ± 351.88 | 1071.20 | 1684.40 | 1211.38 ± 237.27 |
+| Chromium | prod | 1988.80 | 2222.00 | 2058.72 ± 83.09 | 1137.20 | 1270.70 | 1183.56 ± 45.85 |
 
 ## Change Columns from 50 to 200 (with 100k rows) (Long Task Block)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 321.00 | 563.00 | 378.20 ± 92.75 |
+| Chromium | prod | 351.00 | 383.00 | 365.80 ± 10.65 |
 
 ## Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 350.00 | 600.00 | 422.54 ± 91.12 |
+| Chromium | prod | 383.40 | 416.70 | 400.02 ± 10.53 |
 
 ## Change Columns from 50 to 75
 
 | Browser | Mode | Total Time (ms) | | | UI Update Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev | Min | Max | Avg ± StdDev |
-| Chromium | prod | 27.30 | 36.00 | 31.54 ± 3.14 | 18.20 | 29.40 | 24.36 ± 3.78 |
+| Chromium | prod | 47.00 | 73.50 | 53.32 ± 10.18 | 16.40 | 66.70 | 37.72 ± 18.83 |
 
 ## Change Columns from 50 to 75 (Long Task Block)
 
@@ -40,35 +40,35 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 22.50 | 33.20 | 27.34 ± 3.84 |
+| Chromium | prod | 25.47 | 33.40 | 28.91 ± 2.97 |
 
 ## Change Rows from 1,000 to 100,000
 
 | Browser | Mode | Total Time (ms) | | | UI Update Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev | Min | Max | Avg ± StdDev |
-| Chromium | prod | 505.20 | 586.70 | 536.14 ± 31.55 | 324.40 | 384.10 | 347.66 ± 23.17 |
+| Chromium | prod | 540.90 | 683.10 | 593.98 ± 49.56 | 353.70 | 456.80 | 385.14 ± 37.28 |
 
 ## Change Rows from 1,000 to 100,000 (Long Task Block)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 56.00 | 76.00 | 63.80 ± 7.63 |
+| Chromium | prod | 68.00 | 81.00 | 72.80 ± 4.87 |
 
 ## Change Rows from 1,000 to 100,000 (Max RAF Delta)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 99.90 | 181.80 | 119.70 ± 31.72 |
+| Chromium | prod | 99.90 | 166.90 | 116.70 ± 25.91 |
 
 ## Change Rows from 1,000 to 5,000
 
 | Browser | Mode | Total Time (ms) | | | UI Update Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev | Min | Max | Avg ± StdDev |
-| Chromium | prod | 41.60 | 47.00 | 43.34 ± 1.93 | 26.80 | 30.30 | 28.88 ± 1.18 |
+| Chromium | prod | 54.10 | 87.40 | 61.86 ± 12.83 | 23.30 | 37.10 | 27.50 ± 4.92 |
 
 ## Change Rows from 1,000 to 5,000 (Long Task Block)
 
@@ -82,14 +82,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 20.00 | 26.60 | 22.90 ± 2.63 |
+| Chromium | prod | 19.50 | 34.97 | 26.71 ± 6.22 |
 
 ## filter-grid (clear)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 11.30 | 14.40 | 12.92 ± 1.02 |
+| Chromium | prod | 12.80 | 20.40 | 14.88 ± 2.90 |
 
 ## filter-grid (clear) (Long Task Block)
 
@@ -103,14 +103,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 13.90 | 24.20 | 18.42 ± 4.31 |
+| Chromium | prod | 10.80 | 23.50 | 19.78 ± 4.76 |
 
 ## filter-grid (first)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 27.40 | 32.80 | 29.64 ± 1.90 |
+| Chromium | prod | 19.60 | 64.50 | 44.12 ± 14.53 |
 
 ## filter-grid (first) (Long Task Block)
 
@@ -124,14 +124,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 22.50 | 28.50 | 25.91 ± 2.49 |
+| Chromium | prod | 19.60 | 34.10 | 24.86 ± 5.48 |
 
 ## filter-grid (second)
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 10.50 | 15.30 | 12.74 ± 1.71 |
+| Chromium | prod | 13.10 | 42.70 | 21.36 ± 11.15 |
 
 ## filter-grid (second) (Long Task Block)
 
@@ -145,14 +145,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 18.20 | 27.20 | 22.12 ± 3.44 |
+| Chromium | prod | 13.10 | 36.10 | 25.84 ± 8.41 |
 
 ## scroll-diagonal-2d
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 132.70 | 139.30 | 134.36 ± 2.48 |
+| Chromium | prod | 130.70 | 135.20 | 133.50 ± 1.55 |
 
 ## scroll-diagonal-2d (Long Task Block)
 
@@ -166,14 +166,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 16.70 | 16.80 | 16.72 ± 0.04 |
+| Chromium | prod | 16.70 | 16.80 | 16.76 ± 0.05 |
 
 ## scroll-horizontal-200-cols
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 134.30 | 135.10 | 134.76 ± 0.29 |
+| Chromium | prod | 133.90 | 135.90 | 134.60 ± 0.69 |
 
 ## scroll-horizontal-200-cols (Long Task Block)
 
@@ -187,14 +187,14 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 16.70 | 16.80 | 16.72 ± 0.04 |
+| Chromium | prod | 16.70 | 16.80 | 16.78 ± 0.04 |
 
 ## scroll-vertical-100k
 
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 125.60 | 137.80 | 132.12 ± 4.69 |
+| Chromium | prod | 125.10 | 134.10 | 129.44 ± 3.20 |
 
 ## scroll-vertical-100k (Long Task Block)
 
@@ -208,7 +208,7 @@
 | Browser | Mode | Total Time (ms) | | |
 | :--- | :--- | ---: | ---: | ---: |
 | | | Min | Max | Avg ± StdDev |
-| Chromium | prod | 16.70 | 16.80 | 16.72 ± 0.04 |
+| Chromium | prod | 16.70 | 16.80 | 16.74 ± 0.05 |
 
 
 
@@ -222,7 +222,7 @@ The data is aggregated over **5 run(s)**.
 * **Playwright:** 1.64.1
 
 ## Library Versions
-* **Neo.mjs:** 14.1.0
+* **Neo.mjs:** 14.2.0
 * **React:** 19.1.1
 * **AG Grid Community / React:** 36.2.0
 

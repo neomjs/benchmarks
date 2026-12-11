@@ -565,4 +565,32 @@ test.describe('Hop trace contracts (#27)', () => {
         expect(scripts['benchmark:trace:neo-scroll']).toContain('NEO_TRACE=1 ');
         expect(scripts['benchmark:trace:neo-scroll']).toContain('tests/neo-big-data-trace.spec.mjs');
     });
+
+    test('NEO_BENCHMARK_PORT moves the Neo dev server and every base URL off 8080 (#32)', async () => {
+        const previous = process.env.NEO_BENCHMARK_PORT;
+        process.env.NEO_BENCHMARK_PORT = '8091';
+
+        try {
+            const {default: config, neoPort} = await import('../playwright.config.mjs?port=8091'),
+                  neo = [config.webServer].flat().find(server => server.command.includes('server-start:headless'));
+
+            expect(neoPort).toBe(8091);
+            expect(neo.url).toBe('http://localhost:8091');
+            expect(neo.command).toMatch(/run server-start:headless -- --port 8091$/);
+            expect([config.use, ...config.projects.map(project => project.use)].map(use => use?.baseURL).filter(url => url?.includes(':8080'))).toEqual([]);
+        } finally {
+            if (previous === undefined) delete process.env.NEO_BENCHMARK_PORT;
+            else process.env.NEO_BENCHMARK_PORT = previous;
+        }
+    });
+
+    test('a set but invalid NEO_BENCHMARK_PORT stops the run instead of falling back to 8080 (#32)', async () => {
+        const {resolveNeoPort} = await import('../playwright.config.mjs');
+
+        expect([resolveNeoPort(undefined), resolveNeoPort(''), resolveNeoPort('8091'), resolveNeoPort('65535')]).toEqual([8080, 8080, 8091, 65535]);
+
+        for (const value of ['0', '-1', '8091.5', '65536', '80a91', ' ']) {
+            expect(() => resolveNeoPort(value), value).toThrow('NEO_BENCHMARK_PORT must be an integer from 1 to 65535');
+        }
+    });
 });
