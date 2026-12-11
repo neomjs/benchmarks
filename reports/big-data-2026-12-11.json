@@ -1,0 +1,2267 @@
+{
+  "fixture": "36accc5251a742237a56a83d796a62f81a0b14db",
+  "neo": "14.2.0",
+  "agGrid": "36.2.0",
+  "react": "19.1.1",
+  "expectedUseVdomWorker": false,
+  "pairs": 5,
+  "project": "chromium-prod",
+  "workers": 1,
+  "retries": 0,
+  "cpuThrottle": 1,
+  "startedAt": "2026-12-11T15:53:40.721Z",
+  "host": {
+    "os": "macOS",
+    "osVersion": "27.2.1",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cores": 18,
+    "model": "Apple M5 Max",
+    "totalMemoryGB": 128,
+    "nodeVersion": "v25.9.0",
+    "playwrightVersion": "1.64.1",
+    "browser": "Chromium Headless Shell 156.0.8078.4"
+  },
+  "neoTopology": {
+    "configuredUseVdomWorker": false,
+    "observedSeparateVdomWorker": false,
+    "verification": "The stock Neo beforeEach assertion checks both properties for every test."
+  },
+  "runs": [
+    {
+      "pair": 1,
+      "framework": "neo",
+      "startedAt": "2026-12-11T15:53:40.722Z",
+      "finishedAt": "2026-12-11T15:54:05.050Z",
+      "loadBefore": [
+        5.953125,
+        6.619140625,
+        10.40380859375
+      ],
+      "loadAfter": [
+        6.40625,
+        6.65283203125,
+        10.3046875
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:53:41.009Z",
+        "duration": 24031.936,
+        "expected": 7,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "529fa8de0b74f7ee2ead2cc031269441edf0f9052e708d4a7afd51400f7e0859",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {},
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 72.5,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 30.099999964237213,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 92.1,
+            "Change Columns from 50 to 75 (UI Update)": 19.099999964237213,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 16.7,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 24.2,
+            "filter-grid (first) (Max RAF Delta)": 16.7,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 16.7,
+            "filter-grid (second) (Max RAF Delta)": 15.2,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 16.6,
+            "filter-grid (clear) (Max RAF Delta)": 15.1,
+            "filter-grid (clear) (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 346.2,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 102.40000003576279,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 0,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1076.8,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 125.5,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 0,
+            "scroll-vertical-100k": 269.1,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 253.2,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.7,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 266.7,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesScroll2D": {
+              "vertical": {
+                "elapsedMs": 269.3,
+                "inboundMessages": 209,
+                "outboundMessages": 225,
+                "totalMainWorkerMessages": 434,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.71,
+                "nonEmptyFlightsPerSec": 29.71,
+                "totalDeltas": 4317,
+                "avgDeltasPerFlight": 539.63,
+                "vnodeRelayMessages": 0
+              },
+              "horizontal": {
+                "elapsedMs": 253.2,
+                "inboundMessages": 8,
+                "outboundMessages": 24,
+                "totalMainWorkerMessages": 32,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 31.6,
+                "nonEmptyFlightsPerSec": 31.6,
+                "totalDeltas": 4680,
+                "avgDeltasPerFlight": 585,
+                "vnodeRelayMessages": 0
+              },
+              "diagonal": {
+                "elapsedMs": 266.7,
+                "inboundMessages": 8,
+                "outboundMessages": 40,
+                "totalMainWorkerMessages": 48,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 30,
+                "nonEmptyFlightsPerSec": 30,
+                "totalDeltas": 5756,
+                "avgDeltasPerFlight": 719.5,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should sustain real-time streaming and 2D scrolling under duress (100k rows x 200 cols)",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "stream-100k-x-200-fps": 60,
+            "stream-100k-x-200-long-frames": 0,
+            "stream-100k-x-200-flights-per-sec": 116.71,
+            "stream-100k-x-200-main-msgs": 988,
+            "scroll-diagonal-2d-under-stream": 409.1,
+            "scroll-diagonal-2d-under-stream (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d-under-stream (Long Task Block)": 0,
+            "scroll-diagonal-2d-under-stream-flights": 26,
+            "scroll-diagonal-2d-under-stream-main-msgs": 88
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesDuress": {
+              "stationaryStream": {
+                "elapsedMs": 2527.6,
+                "inboundMessages": 495,
+                "outboundMessages": 493,
+                "totalMainWorkerMessages": 988,
+                "domUpdateFlights": 295,
+                "nonEmptyDomFlights": 295,
+                "flightsPerSec": 116.71,
+                "nonEmptyFlightsPerSec": 116.71,
+                "totalDeltas": 19582,
+                "avgDeltasPerFlight": 66.38,
+                "vnodeRelayMessages": 0
+              },
+              "diagonalUnderStream": {
+                "elapsedMs": 409.4,
+                "inboundMessages": 27,
+                "outboundMessages": 61,
+                "totalMainWorkerMessages": 88,
+                "domUpdateFlights": 26,
+                "nonEmptyDomFlights": 26,
+                "flightsPerSec": 63.51,
+                "nonEmptyFlightsPerSec": 63.51,
+                "totalDeltas": 5990,
+                "avgDeltasPerFlight": 230.38,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should stress high row/column buffering (50x20, >5k nodes), 100k store filter/re-render, and n=20 2D scroll under stream",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "highbuf-50x20-peak-dom-nodes": 7200,
+            "highbuf-50x20-stream-fps": 53,
+            "highbuf-50x20-stream-long-frames": 0,
+            "highbuf-50x20-stream-flights-per-sec": 33.15,
+            "highbuf-50x20-stream-vnode-relays": 0,
+            "highbuf-50x20-filter20-mean-step-tvs": 137.97,
+            "highbuf-50x20-filter20-max-step-tvs": 256,
+            "highbuf-50x20-filter20-max-raf": 33.4,
+            "highbuf-50x20-filter20-longtask": 0,
+            "highbuf-50x20-scroll20-mean-hop-tvs": 182.58,
+            "highbuf-50x20-scroll20-max-hop-tvs": 252.1,
+            "highbuf-50x20-scroll20-max-raf": 85.7,
+            "highbuf-50x20-scroll20-longtask": 245
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "highBufferFilterStepTimes": [
+              256,
+              133.5,
+              108.6,
+              126.4,
+              114.7,
+              129.8,
+              127.7,
+              126.9,
+              93.1,
+              163
+            ],
+            "highBufferScrollHopTimes": [
+              190.2,
+              246.1,
+              252.1,
+              180,
+              174.1,
+              167.4,
+              178.4,
+              171.4,
+              175.9,
+              173.7,
+              193.9,
+              170.7,
+              174.5,
+              176,
+              174,
+              167.6,
+              174.7,
+              164.6,
+              170,
+              176.2
+            ],
+            "workerMessagesHighBuffer": {
+              "mountedRows": 120,
+              "mountedCells": 2400,
+              "peakMountedNodes": 7200,
+              "stationaryStream": {
+                "elapsedMs": 2021,
+                "inboundMessages": 68,
+                "outboundMessages": 68,
+                "totalMainWorkerMessages": 136,
+                "domUpdateFlights": 67,
+                "nonEmptyDomFlights": 67,
+                "flightsPerSec": 33.15,
+                "nonEmptyFlightsPerSec": 33.15,
+                "totalDeltas": 12131,
+                "avgDeltasPerFlight": 181.06,
+                "vnodeRelayMessages": 0
+              },
+              "filter20UnderFeed": {
+                "elapsedMs": 2036.3,
+                "inboundMessages": 65,
+                "outboundMessages": 95,
+                "totalMainWorkerMessages": 160,
+                "domUpdateFlights": 54,
+                "nonEmptyDomFlights": 54,
+                "flightsPerSec": 26.52,
+                "nonEmptyFlightsPerSec": 26.52,
+                "totalDeltas": 50279,
+                "avgDeltasPerFlight": 931.09,
+                "vnodeRelayMessages": 0
+              },
+              "scroll20UnderFeed": {
+                "elapsedMs": 4171,
+                "inboundMessages": 53,
+                "outboundMessages": 133,
+                "totalMainWorkerMessages": 186,
+                "domUpdateFlights": 46,
+                "nonEmptyDomFlights": 46,
+                "flightsPerSec": 11.03,
+                "nonEmptyFlightsPerSec": 11.03,
+                "totalDeltas": 139860,
+                "avgDeltasPerFlight": 3040.43,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pair": 1,
+      "framework": "react",
+      "startedAt": "2026-12-11T15:54:05.052Z",
+      "finishedAt": "2026-12-11T15:54:13.358Z",
+      "loadBefore": [
+        6.40625,
+        6.65283203125,
+        10.3046875
+      ],
+      "loadAfter": [
+        6.34326171875,
+        6.630859375,
+        10.25390625
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:54:05.338Z",
+        "duration": 8013.0509999999995,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "a0522473d9a9faee1cab14b9c4e49855b88f2f0bbacfc2b3d2694f88c1eab401",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {}
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 55.7,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 26.399999976158142,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 22.2,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 50.8,
+            "Change Columns from 50 to 75 (UI Update)": 45.60000002384186,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 28.1,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 19.6,
+            "filter-grid (first) (Max RAF Delta)": 19.6,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 42.7,
+            "filter-grid (second) (Max RAF Delta)": 33.4,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 12.8,
+            "filter-grid (clear) (Max RAF Delta)": 10.8,
+            "filter-grid (clear) (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 590,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 379.60000002384186,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 100.1,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 75,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1988.8,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 1137.199999988079,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 383.4,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 351,
+            "scroll-vertical-100k": 128.2,
+            "scroll-vertical-100k (Max RAF Delta)": 16.7,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 134.5,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 133.7,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          }
+        }
+      ]
+    },
+    {
+      "pair": 2,
+      "framework": "react",
+      "startedAt": "2026-12-11T15:54:13.358Z",
+      "finishedAt": "2026-12-11T15:54:21.123Z",
+      "loadBefore": [
+        6.34326171875,
+        6.630859375,
+        10.25390625
+      ],
+      "loadAfter": [
+        6.462890625,
+        6.6435546875,
+        10.21533203125
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:54:13.632Z",
+        "duration": 7484.201,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "f980a7023feff2c53b15a421da67e53e39c32590c4358f5acc888448e622ab06",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {}
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 57.7,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 25.900000035762787,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 23.6,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 47.2,
+            "Change Columns from 50 to 75 (UI Update)": 16.399999976158142,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 26.4,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 44.5,
+            "filter-grid (first) (Max RAF Delta)": 27.67,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 14.9,
+            "filter-grid (second) (Max RAF Delta)": 26.1,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 12.8,
+            "filter-grid (clear) (Max RAF Delta)": 22.2,
+            "filter-grid (clear) (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 540.9,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 353.69999998807907,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 166.9,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 68,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 2032.9,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 1158.1000000238419,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 400,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 360,
+            "scroll-vertical-100k": 134.1,
+            "scroll-vertical-100k (Max RAF Delta)": 16.7,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 133.9,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 133.3,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          }
+        }
+      ]
+    },
+    {
+      "pair": 2,
+      "framework": "neo",
+      "startedAt": "2026-12-11T15:54:21.124Z",
+      "finishedAt": "2026-12-11T15:54:43.980Z",
+      "loadBefore": [
+        6.462890625,
+        6.6435546875,
+        10.21533203125
+      ],
+      "loadAfter": [
+        8.5888671875,
+        7.10546875,
+        10.296875
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:54:21.423Z",
+        "duration": 22547.636000000002,
+        "expected": 7,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "02e6d0eaeb91577d8a1dfbf7446687972ccb4f148d82bc7d1365084ca3d44a78",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {},
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 84.4,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 31.19999998807907,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 96.3,
+            "Change Columns from 50 to 75 (UI Update)": 23.100000023841858,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 23,
+            "filter-grid (first) (Max RAF Delta)": 16.6,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 15.3,
+            "filter-grid (second) (Max RAF Delta)": 14.3,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 16.9,
+            "filter-grid (clear) (Max RAF Delta)": 15.7,
+            "filter-grid (clear) (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 329.8,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 94.40000003576279,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 0,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1159.4,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 128.80000001192093,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 0,
+            "scroll-vertical-100k": 269.5,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 252.6,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 267.6,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesScroll2D": {
+              "vertical": {
+                "elapsedMs": 269.5,
+                "inboundMessages": 209,
+                "outboundMessages": 225,
+                "totalMainWorkerMessages": 434,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.68,
+                "nonEmptyFlightsPerSec": 29.68,
+                "totalDeltas": 4316,
+                "avgDeltasPerFlight": 539.5,
+                "vnodeRelayMessages": 0
+              },
+              "horizontal": {
+                "elapsedMs": 252.7,
+                "inboundMessages": 8,
+                "outboundMessages": 24,
+                "totalMainWorkerMessages": 32,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 31.66,
+                "nonEmptyFlightsPerSec": 31.66,
+                "totalDeltas": 4680,
+                "avgDeltasPerFlight": 585,
+                "vnodeRelayMessages": 0
+              },
+              "diagonal": {
+                "elapsedMs": 267.7,
+                "inboundMessages": 8,
+                "outboundMessages": 40,
+                "totalMainWorkerMessages": 48,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.88,
+                "nonEmptyFlightsPerSec": 29.88,
+                "totalDeltas": 5755,
+                "avgDeltasPerFlight": 719.38,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should sustain real-time streaming and 2D scrolling under duress (100k rows x 200 cols)",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "stream-100k-x-200-fps": 60,
+            "stream-100k-x-200-long-frames": 0,
+            "stream-100k-x-200-flights-per-sec": 113.53,
+            "stream-100k-x-200-main-msgs": 972,
+            "scroll-diagonal-2d-under-stream": 408.7,
+            "scroll-diagonal-2d-under-stream (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d-under-stream (Long Task Block)": 0,
+            "scroll-diagonal-2d-under-stream-flights": 22,
+            "scroll-diagonal-2d-under-stream-main-msgs": 80
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesDuress": {
+              "stationaryStream": {
+                "elapsedMs": 2528,
+                "inboundMessages": 487,
+                "outboundMessages": 485,
+                "totalMainWorkerMessages": 972,
+                "domUpdateFlights": 287,
+                "nonEmptyDomFlights": 287,
+                "flightsPerSec": 113.53,
+                "nonEmptyFlightsPerSec": 113.53,
+                "totalDeltas": 18894,
+                "avgDeltasPerFlight": 65.83,
+                "vnodeRelayMessages": 0
+              },
+              "diagonalUnderStream": {
+                "elapsedMs": 408.9,
+                "inboundMessages": 23,
+                "outboundMessages": 57,
+                "totalMainWorkerMessages": 80,
+                "domUpdateFlights": 22,
+                "nonEmptyDomFlights": 22,
+                "flightsPerSec": 53.8,
+                "nonEmptyFlightsPerSec": 53.8,
+                "totalDeltas": 5951,
+                "avgDeltasPerFlight": 270.5,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should stress high row/column buffering (50x20, >5k nodes), 100k store filter/re-render, and n=20 2D scroll under stream",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "highbuf-50x20-peak-dom-nodes": 7200,
+            "highbuf-50x20-stream-fps": 55,
+            "highbuf-50x20-stream-long-frames": 0,
+            "highbuf-50x20-stream-flights-per-sec": 34.69,
+            "highbuf-50x20-stream-vnode-relays": 0,
+            "highbuf-50x20-filter20-mean-step-tvs": 148.51,
+            "highbuf-50x20-filter20-max-step-tvs": 227,
+            "highbuf-50x20-filter20-max-raf": 33.4,
+            "highbuf-50x20-filter20-longtask": 0,
+            "highbuf-50x20-scroll20-mean-hop-tvs": 209.25,
+            "highbuf-50x20-scroll20-max-hop-tvs": 301.8,
+            "highbuf-50x20-scroll20-max-raf": 99.1,
+            "highbuf-50x20-scroll20-longtask": 292
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "highBufferFilterStepTimes": [
+              227,
+              148.9,
+              131.8,
+              148.1,
+              142,
+              149.9,
+              148.7,
+              128,
+              100,
+              160.7
+            ],
+            "highBufferScrollHopTimes": [
+              157,
+              183.8,
+              268,
+              265.6,
+              173.2,
+              170.3,
+              176.5,
+              301.8,
+              210.6,
+              258.6,
+              195.1,
+              232.6,
+              271.6,
+              191.8,
+              169.3,
+              241.3,
+              195.8,
+              173.9,
+              171.6,
+              176.6
+            ],
+            "workerMessagesHighBuffer": {
+              "mountedRows": 120,
+              "mountedCells": 2400,
+              "peakMountedNodes": 7200,
+              "stationaryStream": {
+                "elapsedMs": 2018,
+                "inboundMessages": 71,
+                "outboundMessages": 72,
+                "totalMainWorkerMessages": 143,
+                "domUpdateFlights": 70,
+                "nonEmptyDomFlights": 70,
+                "flightsPerSec": 34.69,
+                "nonEmptyFlightsPerSec": 34.69,
+                "totalDeltas": 12526,
+                "avgDeltasPerFlight": 178.94,
+                "vnodeRelayMessages": 0
+              },
+              "filter20UnderFeed": {
+                "elapsedMs": 2148.6,
+                "inboundMessages": 70,
+                "outboundMessages": 100,
+                "totalMainWorkerMessages": 170,
+                "domUpdateFlights": 59,
+                "nonEmptyDomFlights": 59,
+                "flightsPerSec": 27.46,
+                "nonEmptyFlightsPerSec": 27.46,
+                "totalDeltas": 47491,
+                "avgDeltasPerFlight": 804.93,
+                "vnodeRelayMessages": 0
+              },
+              "scroll20UnderFeed": {
+                "elapsedMs": 4710.3,
+                "inboundMessages": 70,
+                "outboundMessages": 150,
+                "totalMainWorkerMessages": 220,
+                "domUpdateFlights": 53,
+                "nonEmptyDomFlights": 53,
+                "flightsPerSec": 11.25,
+                "nonEmptyFlightsPerSec": 11.25,
+                "totalDeltas": 139435,
+                "avgDeltasPerFlight": 2630.85,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pair": 3,
+      "framework": "neo",
+      "startedAt": "2026-12-11T15:54:43.981Z",
+      "finishedAt": "2026-12-11T15:55:08.467Z",
+      "loadBefore": [
+        8.5888671875,
+        7.10546875,
+        10.296875
+      ],
+      "loadAfter": [
+        9.69189453125,
+        7.4814453125,
+        10.33984375
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:54:44.298Z",
+        "duration": 24158.267,
+        "expected": 7,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "c197b93006f296606fe229773515fbe487cbad73f3414361660875ab89b09b6a",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {},
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 75.6,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 30,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 93.1,
+            "Change Columns from 50 to 75 (UI Update)": 24,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 20.7,
+            "filter-grid (first) (Max RAF Delta)": 16.7,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 15.9,
+            "filter-grid (second) (Max RAF Delta)": 14.7,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 16.3,
+            "filter-grid (clear) (Max RAF Delta)": 15.3,
+            "filter-grid (clear) (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 389.3,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 108.80000001192093,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 16.8,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 0,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1158.9,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 134.69999998807907,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 0,
+            "scroll-vertical-100k": 285.7,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 253.1,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.7,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 268.2,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesScroll2D": {
+              "vertical": {
+                "elapsedMs": 285.9,
+                "inboundMessages": 209,
+                "outboundMessages": 225,
+                "totalMainWorkerMessages": 434,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 27.98,
+                "nonEmptyFlightsPerSec": 27.98,
+                "totalDeltas": 4313,
+                "avgDeltasPerFlight": 539.13,
+                "vnodeRelayMessages": 0
+              },
+              "horizontal": {
+                "elapsedMs": 253.2,
+                "inboundMessages": 8,
+                "outboundMessages": 24,
+                "totalMainWorkerMessages": 32,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 31.6,
+                "nonEmptyFlightsPerSec": 31.6,
+                "totalDeltas": 4680,
+                "avgDeltasPerFlight": 585,
+                "vnodeRelayMessages": 0
+              },
+              "diagonal": {
+                "elapsedMs": 268.3,
+                "inboundMessages": 8,
+                "outboundMessages": 40,
+                "totalMainWorkerMessages": 48,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.82,
+                "nonEmptyFlightsPerSec": 29.82,
+                "totalDeltas": 5752,
+                "avgDeltasPerFlight": 719,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should sustain real-time streaming and 2D scrolling under duress (100k rows x 200 cols)",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "stream-100k-x-200-fps": 60,
+            "stream-100k-x-200-long-frames": 0,
+            "stream-100k-x-200-flights-per-sec": 112.34,
+            "stream-100k-x-200-main-msgs": 966,
+            "scroll-diagonal-2d-under-stream": 392.6,
+            "scroll-diagonal-2d-under-stream (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d-under-stream (Long Task Block)": 0,
+            "scroll-diagonal-2d-under-stream-flights": 25,
+            "scroll-diagonal-2d-under-stream-main-msgs": 86
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesDuress": {
+              "stationaryStream": {
+                "elapsedMs": 2528.1,
+                "inboundMessages": 484,
+                "outboundMessages": 482,
+                "totalMainWorkerMessages": 966,
+                "domUpdateFlights": 284,
+                "nonEmptyDomFlights": 284,
+                "flightsPerSec": 112.34,
+                "nonEmptyFlightsPerSec": 112.34,
+                "totalDeltas": 18808,
+                "avgDeltasPerFlight": 66.23,
+                "vnodeRelayMessages": 0
+              },
+              "diagonalUnderStream": {
+                "elapsedMs": 392.9,
+                "inboundMessages": 26,
+                "outboundMessages": 60,
+                "totalMainWorkerMessages": 86,
+                "domUpdateFlights": 25,
+                "nonEmptyDomFlights": 25,
+                "flightsPerSec": 63.63,
+                "nonEmptyFlightsPerSec": 63.63,
+                "totalDeltas": 5967,
+                "avgDeltasPerFlight": 238.68,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should stress high row/column buffering (50x20, >5k nodes), 100k store filter/re-render, and n=20 2D scroll under stream",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "highbuf-50x20-peak-dom-nodes": 7200,
+            "highbuf-50x20-stream-fps": 59,
+            "highbuf-50x20-stream-long-frames": 0,
+            "highbuf-50x20-stream-flights-per-sec": 36.76,
+            "highbuf-50x20-stream-vnode-relays": 0,
+            "highbuf-50x20-filter20-mean-step-tvs": 137.84,
+            "highbuf-50x20-filter20-max-step-tvs": 233.1,
+            "highbuf-50x20-filter20-max-raf": 33.4,
+            "highbuf-50x20-filter20-longtask": 0,
+            "highbuf-50x20-scroll20-mean-hop-tvs": 223.07,
+            "highbuf-50x20-scroll20-max-hop-tvs": 286.5,
+            "highbuf-50x20-scroll20-max-raf": 98.1,
+            "highbuf-50x20-scroll20-longtask": 361
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "highBufferFilterStepTimes": [
+              233.1,
+              138.6,
+              114.2,
+              124.6,
+              125.3,
+              131.2,
+              108.9,
+              116.4,
+              104.7,
+              181.4
+            ],
+            "highBufferScrollHopTimes": [
+              189.9,
+              182.4,
+              256.1,
+              264.8,
+              177.4,
+              199.1,
+              173.3,
+              190.6,
+              253.4,
+              247.1,
+              206,
+              281.5,
+              172.1,
+              272.1,
+              206.7,
+              169.4,
+              286.5,
+              206.5,
+              256.3,
+              270.1
+            ],
+            "workerMessagesHighBuffer": {
+              "mountedRows": 120,
+              "mountedCells": 4800,
+              "peakMountedNodes": 7200,
+              "stationaryStream": {
+                "elapsedMs": 2013.3,
+                "inboundMessages": 75,
+                "outboundMessages": 74,
+                "totalMainWorkerMessages": 149,
+                "domUpdateFlights": 74,
+                "nonEmptyDomFlights": 74,
+                "flightsPerSec": 36.76,
+                "nonEmptyFlightsPerSec": 36.76,
+                "totalDeltas": 13239,
+                "avgDeltasPerFlight": 178.91,
+                "vnodeRelayMessages": 0
+              },
+              "filter20UnderFeed": {
+                "elapsedMs": 1937,
+                "inboundMessages": 65,
+                "outboundMessages": 93,
+                "totalMainWorkerMessages": 158,
+                "domUpdateFlights": 54,
+                "nonEmptyDomFlights": 54,
+                "flightsPerSec": 27.88,
+                "nonEmptyFlightsPerSec": 27.88,
+                "totalDeltas": 46739,
+                "avgDeltasPerFlight": 865.54,
+                "vnodeRelayMessages": 0
+              },
+              "scroll20UnderFeed": {
+                "elapsedMs": 4983.4,
+                "inboundMessages": 77,
+                "outboundMessages": 159,
+                "totalMainWorkerMessages": 236,
+                "domUpdateFlights": 55,
+                "nonEmptyDomFlights": 55,
+                "flightsPerSec": 11.04,
+                "nonEmptyFlightsPerSec": 11.04,
+                "totalDeltas": 139488,
+                "avgDeltasPerFlight": 2536.15,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pair": 3,
+      "framework": "react",
+      "startedAt": "2026-12-11T15:55:08.468Z",
+      "finishedAt": "2026-12-11T15:55:17.891Z",
+      "loadBefore": [
+        9.69189453125,
+        7.4814453125,
+        10.33984375
+      ],
+      "loadAfter": [
+        11.87841796875,
+        8.0244140625,
+        10.49853515625
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:55:08.888Z",
+        "duration": 8991.838,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "5a6ad709398dff63e5ebe33788b0f0e8742d967b6483e641ce1c0ff5e3690975",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {}
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 54.1,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 24.80000001192093,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 34.97,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 48.1,
+            "Change Columns from 50 to 75 (UI Update)": 17.80000001192093,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 31.17,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 50,
+            "filter-grid (first) (Max RAF Delta)": 19.73,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 13.1,
+            "filter-grid (second) (Max RAF Delta)": 13.1,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 13.2,
+            "filter-grid (clear) (Max RAF Delta)": 23.5,
+            "filter-grid (clear) (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 683.1,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 456.80000001192093,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 116.6,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 81,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 2222,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 1270.699999988079,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 416.7,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 383,
+            "scroll-vertical-100k": 125.1,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 134.5,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 135.2,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          }
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "framework": "react",
+      "startedAt": "2026-12-11T15:55:17.892Z",
+      "finishedAt": "2026-12-11T15:55:26.661Z",
+      "loadBefore": [
+        11.87841796875,
+        8.0244140625,
+        10.49853515625
+      ],
+      "loadAfter": [
+        12.2490234375,
+        8.22265625,
+        10.53955078125
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:55:18.256Z",
+        "duration": 8397.295,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "33ae406e9900b9c00a706c4daf2b2ee39e74328df29268b8edcfa275267cfab1",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {}
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 54.4,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 23.30000001192093,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 19.5,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 47,
+            "Change Columns from 50 to 75 (UI Update)": 42.10000002384186,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 25.47,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 42,
+            "filter-grid (first) (Max RAF Delta)": 23.2,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 13.9,
+            "filter-grid (second) (Max RAF Delta)": 20.5,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 15.2,
+            "filter-grid (clear) (Max RAF Delta)": 19.1,
+            "filter-grid (clear) (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 555.7,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 358,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 99.9,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 68,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 2021.4,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 1177,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 400,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 370,
+            "scroll-vertical-100k": 132,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 135.9,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 130.7,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          }
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "framework": "neo",
+      "startedAt": "2026-12-11T15:55:26.662Z",
+      "finishedAt": "2026-12-11T15:55:52.022Z",
+      "loadBefore": [
+        12.2490234375,
+        8.22265625,
+        10.53955078125
+      ],
+      "loadAfter": [
+        13.22119140625,
+        8.76611328125,
+        10.66748046875
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:55:26.970Z",
+        "duration": 25039.898999999998,
+        "expected": 7,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "ae7e0a43038b517869f3d6b75b1b1d7006724f698b8b18d5af6b86df06205369",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {},
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 88.9,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 23.5,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 16.8,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 135.4,
+            "Change Columns from 50 to 75 (UI Update)": 37.40000003576279,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 16.7,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 23.4,
+            "filter-grid (first) (Max RAF Delta)": 16.7,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 16.4,
+            "filter-grid (second) (Max RAF Delta)": 14.8,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 16.8,
+            "filter-grid (clear) (Max RAF Delta)": 15.1,
+            "filter-grid (clear) (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 373.9,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 102.90000003576279,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 0,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1075.6,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 119.30000001192093,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 0,
+            "scroll-vertical-100k": 269.6,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 252.6,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.7,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 267.2,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesScroll2D": {
+              "vertical": {
+                "elapsedMs": 269.8,
+                "inboundMessages": 209,
+                "outboundMessages": 225,
+                "totalMainWorkerMessages": 434,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.65,
+                "nonEmptyFlightsPerSec": 29.65,
+                "totalDeltas": 4314,
+                "avgDeltasPerFlight": 539.25,
+                "vnodeRelayMessages": 0
+              },
+              "horizontal": {
+                "elapsedMs": 252.7,
+                "inboundMessages": 8,
+                "outboundMessages": 24,
+                "totalMainWorkerMessages": 32,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 31.66,
+                "nonEmptyFlightsPerSec": 31.66,
+                "totalDeltas": 4680,
+                "avgDeltasPerFlight": 585,
+                "vnodeRelayMessages": 0
+              },
+              "diagonal": {
+                "elapsedMs": 267.2,
+                "inboundMessages": 8,
+                "outboundMessages": 40,
+                "totalMainWorkerMessages": 48,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.94,
+                "nonEmptyFlightsPerSec": 29.94,
+                "totalDeltas": 5753,
+                "avgDeltasPerFlight": 719.13,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should sustain real-time streaming and 2D scrolling under duress (100k rows x 200 cols)",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "stream-100k-x-200-fps": 60,
+            "stream-100k-x-200-long-frames": 0,
+            "stream-100k-x-200-flights-per-sec": 119.85,
+            "stream-100k-x-200-main-msgs": 1004,
+            "scroll-diagonal-2d-under-stream": 391,
+            "scroll-diagonal-2d-under-stream (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d-under-stream (Long Task Block)": 0,
+            "scroll-diagonal-2d-under-stream-flights": 28,
+            "scroll-diagonal-2d-under-stream-main-msgs": 92
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesDuress": {
+              "stationaryStream": {
+                "elapsedMs": 2528.1,
+                "inboundMessages": 503,
+                "outboundMessages": 501,
+                "totalMainWorkerMessages": 1004,
+                "domUpdateFlights": 303,
+                "nonEmptyDomFlights": 303,
+                "flightsPerSec": 119.85,
+                "nonEmptyFlightsPerSec": 119.85,
+                "totalDeltas": 20192,
+                "avgDeltasPerFlight": 66.64,
+                "vnodeRelayMessages": 0
+              },
+              "diagonalUnderStream": {
+                "elapsedMs": 391.3,
+                "inboundMessages": 29,
+                "outboundMessages": 63,
+                "totalMainWorkerMessages": 92,
+                "domUpdateFlights": 28,
+                "nonEmptyDomFlights": 28,
+                "flightsPerSec": 71.56,
+                "nonEmptyFlightsPerSec": 71.56,
+                "totalDeltas": 6028,
+                "avgDeltasPerFlight": 215.29,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should stress high row/column buffering (50x20, >5k nodes), 100k store filter/re-render, and n=20 2D scroll under stream",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "highbuf-50x20-peak-dom-nodes": 7200,
+            "highbuf-50x20-stream-fps": 58,
+            "highbuf-50x20-stream-long-frames": 0,
+            "highbuf-50x20-stream-flights-per-sec": 38.81,
+            "highbuf-50x20-stream-vnode-relays": 0,
+            "highbuf-50x20-filter20-mean-step-tvs": 229.35,
+            "highbuf-50x20-filter20-max-step-tvs": 567.2,
+            "highbuf-50x20-filter20-max-raf": 199.9,
+            "highbuf-50x20-filter20-longtask": 0,
+            "highbuf-50x20-scroll20-mean-hop-tvs": 234.84,
+            "highbuf-50x20-scroll20-max-hop-tvs": 409,
+            "highbuf-50x20-scroll20-max-raf": 129,
+            "highbuf-50x20-scroll20-longtask": 502
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "highBufferFilterStepTimes": [
+              213.4,
+              122.5,
+              140.1,
+              127.6,
+              120.1,
+              146.5,
+              94.5,
+              387.1,
+              567.2,
+              374.5
+            ],
+            "highBufferScrollHopTimes": [
+              274,
+              173,
+              179.8,
+              180.4,
+              288.5,
+              191.5,
+              194.2,
+              183.8,
+              190.9,
+              194.6,
+              207.8,
+              194,
+              190.7,
+              215.6,
+              280.1,
+              243.1,
+              409,
+              269.3,
+              377.3,
+              259.2
+            ],
+            "workerMessagesHighBuffer": {
+              "mountedRows": 120,
+              "mountedCells": 2400,
+              "peakMountedNodes": 7200,
+              "stationaryStream": {
+                "elapsedMs": 2035.8,
+                "inboundMessages": 80,
+                "outboundMessages": 80,
+                "totalMainWorkerMessages": 160,
+                "domUpdateFlights": 79,
+                "nonEmptyDomFlights": 79,
+                "flightsPerSec": 38.81,
+                "nonEmptyFlightsPerSec": 38.81,
+                "totalDeltas": 13986,
+                "avgDeltasPerFlight": 177.04,
+                "vnodeRelayMessages": 0
+              },
+              "filter20UnderFeed": {
+                "elapsedMs": 2885.5,
+                "inboundMessages": 64,
+                "outboundMessages": 94,
+                "totalMainWorkerMessages": 158,
+                "domUpdateFlights": 53,
+                "nonEmptyDomFlights": 53,
+                "flightsPerSec": 18.37,
+                "nonEmptyFlightsPerSec": 18.37,
+                "totalDeltas": 46362,
+                "avgDeltasPerFlight": 874.75,
+                "vnodeRelayMessages": 0
+              },
+              "scroll20UnderFeed": {
+                "elapsedMs": 5226.4,
+                "inboundMessages": 67,
+                "outboundMessages": 147,
+                "totalMainWorkerMessages": 214,
+                "domUpdateFlights": 50,
+                "nonEmptyDomFlights": 50,
+                "flightsPerSec": 9.57,
+                "nonEmptyFlightsPerSec": 9.57,
+                "totalDeltas": 139667,
+                "avgDeltasPerFlight": 2793.34,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pair": 5,
+      "framework": "neo",
+      "startedAt": "2026-12-11T15:55:52.023Z",
+      "finishedAt": "2026-12-11T15:56:21.459Z",
+      "loadBefore": [
+        13.22119140625,
+        8.76611328125,
+        10.66748046875
+      ],
+      "loadAfter": [
+        12.68115234375,
+        9.03271484375,
+        10.6962890625
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:55:52.510Z",
+        "duration": 28931.463,
+        "expected": 7,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "18679ca4ce5f0f987de411c570adcb190332acd81d9f867984f2cf69bb3dc502",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {},
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 81.8,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 24.19999998807907,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 16.7,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 102.6,
+            "Change Columns from 50 to 75 (UI Update)": 17.5,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 16.7,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 20.6,
+            "filter-grid (first) (Max RAF Delta)": 16.7,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 16.3,
+            "filter-grid (second) (Max RAF Delta)": 15.1,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 16.9,
+            "filter-grid (clear) (Max RAF Delta)": 15.4,
+            "filter-grid (clear) (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            }
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 390.6,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 98.89999997615814,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 16.8,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 0,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 1374.8,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 173.79999995231628,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 16.8,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 0,
+            "scroll-vertical-100k": 386.4,
+            "scroll-vertical-100k (Max RAF Delta)": 16.8,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 271.1,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.8,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 283.1,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.7,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesScroll2D": {
+              "vertical": {
+                "elapsedMs": 386.7,
+                "inboundMessages": 209,
+                "outboundMessages": 225,
+                "totalMainWorkerMessages": 434,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 20.69,
+                "nonEmptyFlightsPerSec": 20.69,
+                "totalDeltas": 4311,
+                "avgDeltasPerFlight": 538.88,
+                "vnodeRelayMessages": 0
+              },
+              "horizontal": {
+                "elapsedMs": 271.1,
+                "inboundMessages": 8,
+                "outboundMessages": 24,
+                "totalMainWorkerMessages": 32,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 29.51,
+                "nonEmptyFlightsPerSec": 29.51,
+                "totalDeltas": 4680,
+                "avgDeltasPerFlight": 585,
+                "vnodeRelayMessages": 0
+              },
+              "diagonal": {
+                "elapsedMs": 283.2,
+                "inboundMessages": 8,
+                "outboundMessages": 40,
+                "totalMainWorkerMessages": 48,
+                "domUpdateFlights": 8,
+                "nonEmptyDomFlights": 8,
+                "flightsPerSec": 28.25,
+                "nonEmptyFlightsPerSec": 28.25,
+                "totalDeltas": 5750,
+                "avgDeltasPerFlight": 718.75,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should sustain real-time streaming and 2D scrolling under duress (100k rows x 200 cols)",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "stream-100k-x-200-fps": 58,
+            "stream-100k-x-200-long-frames": 0,
+            "stream-100k-x-200-flights-per-sec": 96.54,
+            "stream-100k-x-200-main-msgs": 486,
+            "scroll-diagonal-2d-under-stream": 392.5,
+            "scroll-diagonal-2d-under-stream (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d-under-stream (Long Task Block)": 0,
+            "scroll-diagonal-2d-under-stream-flights": 21,
+            "scroll-diagonal-2d-under-stream-main-msgs": 78
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "workerMessagesDuress": {
+              "stationaryStream": {
+                "elapsedMs": 2527.4,
+                "inboundMessages": 244,
+                "outboundMessages": 242,
+                "totalMainWorkerMessages": 486,
+                "domUpdateFlights": 244,
+                "nonEmptyDomFlights": 244,
+                "flightsPerSec": 96.54,
+                "nonEmptyFlightsPerSec": 96.54,
+                "totalDeltas": 15902,
+                "avgDeltasPerFlight": 65.17,
+                "vnodeRelayMessages": 0
+              },
+              "diagonalUnderStream": {
+                "elapsedMs": 392.8,
+                "inboundMessages": 22,
+                "outboundMessages": 56,
+                "totalMainWorkerMessages": 78,
+                "domUpdateFlights": 21,
+                "nonEmptyDomFlights": 21,
+                "flightsPerSec": 53.46,
+                "nonEmptyFlightsPerSec": 53.46,
+                "totalDeltas": 5911,
+                "avgDeltasPerFlight": 281.48,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        },
+        {
+          "title": "should stress high row/column buffering (50x20, >5k nodes), 100k store filter/re-render, and n=20 2D scroll under stream",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "highbuf-50x20-peak-dom-nodes": 7200,
+            "highbuf-50x20-stream-fps": 49,
+            "highbuf-50x20-stream-long-frames": 0,
+            "highbuf-50x20-stream-flights-per-sec": 31.7,
+            "highbuf-50x20-stream-vnode-relays": 0,
+            "highbuf-50x20-filter20-mean-step-tvs": 179.63,
+            "highbuf-50x20-filter20-max-step-tvs": 268.5,
+            "highbuf-50x20-filter20-max-raf": 33.3,
+            "highbuf-50x20-filter20-longtask": 0,
+            "highbuf-50x20-scroll20-mean-hop-tvs": 286.91,
+            "highbuf-50x20-scroll20-max-hop-tvs": 491.1,
+            "highbuf-50x20-scroll20-max-raf": 146.1,
+            "highbuf-50x20-scroll20-longtask": 818
+          },
+          "diagnostic": {
+            "engineProvenance": {
+              "source": "npm-package",
+              "overlaid": false,
+              "version": "14.2.0",
+              "gitSha": null,
+              "enginePath": null,
+              "workerManagerSha256": "a758baa07f4887bb"
+            },
+            "highBufferFilterStepTimes": [
+              268.5,
+              121.7,
+              144.5,
+              145.8,
+              186.8,
+              207.6,
+              164.2,
+              136.2,
+              168.6,
+              252.4
+            ],
+            "highBufferScrollHopTimes": [
+              204.7,
+              239.5,
+              217,
+              249.2,
+              269.9,
+              296.3,
+              362.7,
+              259,
+              379.6,
+              255.6,
+              339,
+              242.9,
+              319.7,
+              233.5,
+              306,
+              229,
+              294.7,
+              273.2,
+              275.6,
+              491.1
+            ],
+            "workerMessagesHighBuffer": {
+              "mountedRows": 120,
+              "mountedCells": 2400,
+              "peakMountedNodes": 7200,
+              "stationaryStream": {
+                "elapsedMs": 2018.7,
+                "inboundMessages": 65,
+                "outboundMessages": 66,
+                "totalMainWorkerMessages": 131,
+                "domUpdateFlights": 64,
+                "nonEmptyDomFlights": 64,
+                "flightsPerSec": 31.7,
+                "nonEmptyFlightsPerSec": 31.7,
+                "totalDeltas": 11404,
+                "avgDeltasPerFlight": 178.19,
+                "vnodeRelayMessages": 0
+              },
+              "filter20UnderFeed": {
+                "elapsedMs": 2533.2,
+                "inboundMessages": 66,
+                "outboundMessages": 96,
+                "totalMainWorkerMessages": 162,
+                "domUpdateFlights": 55,
+                "nonEmptyDomFlights": 55,
+                "flightsPerSec": 21.71,
+                "nonEmptyFlightsPerSec": 21.71,
+                "totalDeltas": 49255,
+                "avgDeltasPerFlight": 895.55,
+                "vnodeRelayMessages": 0
+              },
+              "scroll20UnderFeed": {
+                "elapsedMs": 6280.3,
+                "inboundMessages": 89,
+                "outboundMessages": 169,
+                "totalMainWorkerMessages": 258,
+                "domUpdateFlights": 55,
+                "nonEmptyDomFlights": 55,
+                "flightsPerSec": 8.76,
+                "nonEmptyFlightsPerSec": 8.76,
+                "totalDeltas": 139514,
+                "avgDeltasPerFlight": 2536.62,
+                "vnodeRelayMessages": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pair": 5,
+      "framework": "react",
+      "startedAt": "2026-12-11T15:56:21.462Z",
+      "finishedAt": "2026-12-11T15:56:31.999Z",
+      "loadBefore": [
+        12.68115234375,
+        9.03271484375,
+        10.6962890625
+      ],
+      "loadAfter": [
+        13.72265625,
+        9.3896484375,
+        10.80419921875
+      ],
+      "exitCode": 0,
+      "signal": null,
+      "stats": {
+        "startTime": "2026-12-11T15:56:22.100Z",
+        "duration": 9889.375,
+        "expected": 5,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "rawPlaywrightSha256": "50215bb24478a7782d607403498220c6058f03e69656e1d967f4e35e2e7d2dcf",
+      "tests": [
+        {
+          "title": "should load the app and display the initial grid data",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {}
+        },
+        {
+          "title": "should change the amount of rows",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 5,000 (Total)": 87.4,
+            "Change Rows from 1,000 to 5,000 (UI Update)": 37.10000002384186,
+            "Change Rows from 1,000 to 5,000 (Max RAF Delta)": 33.3,
+            "Change Rows from 1,000 to 5,000 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should change the amount of columns",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Columns from 50 to 75 (Total)": 73.5,
+            "Change Columns from 50 to 75 (UI Update)": 66.69999998807907,
+            "Change Columns from 50 to 75 (Max RAF Delta)": 33.4,
+            "Change Columns from 50 to 75 (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should filter the grid by firstname",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "filter-grid (first)": 64.5,
+            "filter-grid (first) (Max RAF Delta)": 34.1,
+            "filter-grid (first) (Long Task Block)": 0,
+            "filter-grid (second)": 22.2,
+            "filter-grid (second) (Max RAF Delta)": 36.1,
+            "filter-grid (second) (Long Task Block)": 0,
+            "filter-grid (clear)": 20.4,
+            "filter-grid (clear) (Max RAF Delta)": 23.3,
+            "filter-grid (clear) (Long Task Block)": 0
+          }
+        },
+        {
+          "title": "should handle large data changes: 100k rows then 200 cols",
+          "project": "chromium-prod",
+          "status": "expected",
+          "metrics": {
+            "Change Rows from 1,000 to 100,000 (Total)": 600.2,
+            "Change Rows from 1,000 to 100,000 (UI Update)": 377.60000002384186,
+            "Change Rows from 1,000 to 100,000 (Max RAF Delta)": 100,
+            "Change Rows from 1,000 to 100,000 (Long Task Block)": 72,
+            "Change Columns from 50 to 200 (with 100k rows) (Total)": 2028.5,
+            "Change Columns from 50 to 200 (with 100k rows) (UI Update)": 1174.7999999523163,
+            "Change Columns from 50 to 200 (with 100k rows) (Max RAF Delta)": 400,
+            "Change Columns from 50 to 200 (with 100k rows) (Long Task Block)": 365,
+            "scroll-vertical-100k": 127.8,
+            "scroll-vertical-100k (Max RAF Delta)": 16.7,
+            "scroll-vertical-100k (Long Task Block)": 0,
+            "scroll-horizontal-200-cols": 134.2,
+            "scroll-horizontal-200-cols (Max RAF Delta)": 16.7,
+            "scroll-horizontal-200-cols (Long Task Block)": 0,
+            "scroll-diagonal-2d": 134.6,
+            "scroll-diagonal-2d (Max RAF Delta)": 16.8,
+            "scroll-diagonal-2d (Long Task Block)": 0
+          }
+        }
+      ]
+    }
+  ]
+}
