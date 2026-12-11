@@ -95,7 +95,7 @@ npm run benchmark:generate-report:big-data-combined -- --receipt=reports/big-dat
 
 ### Grid ownership baseline
 
-Run the published baseline on Chromium production with one worker and no throttling. Use distinct result buckets for the published engine and a candidate, and free port 8080 before starting.
+Run the published baseline on Chromium production with one worker and no throttling. Use distinct result buckets for the published engine and a candidate, and free port 8080 before starting. If another server holds 8080, set `NEO_BENCHMARK_PORT` to a free port. The Neo dev server, both base URLs and `ensurePortsFree` follow it, so the other server keeps running.
 
 ```bash
 node scripts/setup.mjs --neo-only

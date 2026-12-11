@@ -2,6 +2,7 @@ import {execSync}     from 'child_process';
 import fs             from 'fs-extra';
 import path           from 'path';
 import {fileURLToPath} from 'url';
+import {neoPort}       from '../playwright.config.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -211,9 +212,9 @@ export function buildBenchmarkConfig(args = process.argv.slice(2), env = process
 
 /**
  * @summary Frees any existing processes bound to the target TCP ports before starting an isolated Playwright server.
- * @param {number[]} [ports=[8080]]
+ * @param {number[]} [ports=[neoPort]] Defaults to the Neo dev server's port (`NEO_BENCHMARK_PORT`, else 8080).
  */
-export function ensurePortsFree(ports = [8080]) {
+export function ensurePortsFree(ports = [neoPort]) {
     for (const port of ports) {
         console.log(`--- Ensuring port ${port} is free ---`);
         try {
@@ -274,7 +275,7 @@ export async function main() {
     };
 
     const serverPorts = {
-        neo    : [8080],
+        neo    : [neoPort],
         react  : [5174, 4173],
         angular: [4200]
     };

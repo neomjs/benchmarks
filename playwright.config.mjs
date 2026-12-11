@@ -8,8 +8,11 @@ import { defineConfig, devices } from '@playwright/test';
 // require('dotenv').config();
 
 const isReact = process.env.FRAMEWORK === 'react';
-const devBaseURL = isReact ? 'http://localhost:5174' : 'http://localhost:8080';
-const prodBaseURL = isReact ? 'http://localhost:4173' : 'http://localhost:8080/dist/production/';
+// NEO_BENCHMARK_PORT moves the Neo dev server off 8080, e.g. when another server holds it.
+export const neoPort = Number(process.env.NEO_BENCHMARK_PORT) || 8080;
+const neoOrigin = `http://localhost:${neoPort}`;
+const devBaseURL = isReact ? 'http://localhost:5174' : neoOrigin;
+const prodBaseURL = isReact ? 'http://localhost:4173' : `${neoOrigin}/dist/production/`;
 
 /**
  * @see https://playwright.dev/docs/test-configuration
@@ -140,8 +143,8 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
       },
       'neo': {
-        command: `npm --prefix apps/${app === 'bigData' ? 'bigData/neo' : 'interactive-benchmark-neo'} run server-start:headless`,
-        url: 'http://localhost:8080',
+        command: `npm --prefix apps/${app === 'bigData' ? 'bigData/neo' : 'interactive-benchmark-neo'} run server-start:headless -- --port ${neoPort}`,
+        url: neoOrigin,
         reuseExistingServer: !process.env.CI,
       },
       'react': app === 'bigData' ? [
