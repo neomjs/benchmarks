@@ -583,4 +583,14 @@ test.describe('Hop trace contracts (#27)', () => {
             else process.env.NEO_BENCHMARK_PORT = previous;
         }
     });
+
+    test('a set but invalid NEO_BENCHMARK_PORT stops the run instead of falling back to 8080 (#32)', async () => {
+        const {resolveNeoPort} = await import('../playwright.config.mjs');
+
+        expect([resolveNeoPort(undefined), resolveNeoPort(''), resolveNeoPort('8091'), resolveNeoPort('65535')]).toEqual([8080, 8080, 8091, 65535]);
+
+        for (const value of ['0', '-1', '8091.5', '65536', '80a91', ' ']) {
+            expect(() => resolveNeoPort(value), value).toThrow('NEO_BENCHMARK_PORT must be an integer from 1 to 65535');
+        }
+    });
 });
