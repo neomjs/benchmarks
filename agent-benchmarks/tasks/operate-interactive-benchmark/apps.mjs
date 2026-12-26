@@ -141,11 +141,15 @@ export async function isInstalledFrameworkStale(cwd, frameworkPackage) {
     return !satisfiesVersionSpecifier(installedPkg.version, declared);
 }
 
+const BUILD_INCOMPLETE_MARKER = path.join('node_modules', '.neo-prepare-build-incomplete');
+
 /**
  * @summary Installs an app's dependencies when `node_modules` is missing or its primary framework package is stale
- * relative to `package.json`, and builds an app that declares `built` when its build artifact is missing or after a
- * reinstall. When a reinstall is needed for an app with `built`, removes the stale `built` marker before installing so
- * an interrupted or failed build cannot leave an outdated marker behind and skip rebuilding on the next run.
+ * relative to `package.json`, and builds an app that declares `built` when its build artifact is missing, after a
+ * reinstall, or when a prior build did not finish. Removes any stale `built` marker before reinstall and tracks
+ * in-progress builds with a gitignored marker inside `node_modules` (cleared only after `build-all` succeeds) so
+ * even a failure or abrupt termination after `build-themes` writes `resources/theme-map.json` forces a full rebuild
+ * on the next `prepareApp` call.
  * @param {String} stack `neo`, `react` or `angular`
  * @param {Object} options
  * @param {String} options.rootDir The repository root
@@ -154,21 +158,36 @@ export async function isInstalledFrameworkStale(cwd, frameworkPackage) {
  */
 export async function prepareApp(stack, {rootDir, runCommand = execFileAsync}) {
     const {dir, install, built, frameworkPackage} = APPS[stack],
-          cwd = path.join(rootDir, dir),
-          npm = (...args) => runCommand('npm', args, {cwd, maxBuffer: 64 * 1024 * 1024});
+          cwd              = path.join(rootDir, dir),
+          builtPath        = built ? path.join(cwd, built) : null,
+          incompleteMarker = built ? path.join(cwd, BUILD_INCOMPLETE_MARKER) : null,
+          npm              = (...args) => runCommand('npm', args, {cwd, maxBuffer: 64 * 1024 * 1024});
 
     const needsInstall = !await fs.pathExists(path.join(cwd, 'node_modules')) ||
         (frameworkPackage ? await isInstalledFrameworkStale(cwd, frameworkPackage) : false);
 
     if (needsInstall) {
-        if (built) {
-            await fs.remove(path.join(cwd, built));
+        if (builtPath) {
+            await fs.remove(builtPath);
         }
         await npm(install, '--no-audit', '--no-fund');
     }
 
-    if (built && (needsInstall || !await fs.pathExists(path.join(cwd, built)))) {
-        await npm('run', 'build-all', '--', '-l', 'no');
+    const needsBuild = Boolean(builtPath) && (
+        needsInstall ||
+        !await fs.pathExists(builtPath) ||
+        await fs.pathExists(incompleteMarker)
+    );
+
+    if (needsBuild) {
+        await fs.outputFile(incompleteMarker, '');
+        try {
+            await npm('run', 'build-all', '--', '-l', 'no');
+        } catch (error) {
+            await fs.remove(builtPath);
+            throw error;
+        }
+        await fs.remove(incompleteMarker);
     }
 }
 

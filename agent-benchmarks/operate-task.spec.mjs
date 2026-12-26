@@ -581,28 +581,33 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
                   } else if (args[0] === 'run' && args[1] === 'build-all') {
                       if (failNextBuild) {
                           failNextBuild = false;
-                          throw new Error('simulated build-all failure');
+                          // Simulate build-themes succeeding and writing resources/theme-map.json
+                          // before build-threads fails and leaves dist/development outdated.
+                          await fs.outputJson(builtPath, {version: '14.2.0'});
+                          throw new Error('simulated build-threads failure after theme-map write');
                       }
                       await fs.outputJson(builtPath, {version: '14.2.0'});
                       await fs.outputFile(distBundle, '// built with 14.2.0\n');
                   }
               };
 
-        // Call 1: install updates neo.mjs 14.1.0 -> 14.2.0, then build-all fails -> rejects and stale built marker stays retired
-        await expect(prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun})).rejects.toThrow('simulated build-all failure');
+        // Call 1: install updates neo.mjs 14.1.0 -> 14.2.0, build-all writes theme-map.json then throws -> rejects with build still incomplete
+        await expect(prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun})).rejects.toThrow('simulated build-threads failure after theme-map write');
         expect(calls).toEqual([
             {bin: 'npm', args: ['install', '--no-audit', '--no-fund'], cwd: neoDir},
             {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
         ]);
         expect(await isInstalledFrameworkStale(neoDir, 'neo.mjs')).toBe(false);
         expect(await fs.pathExists(builtPath)).toBe(false);
+        expect(await fs.pathExists(path.join(neoDir, 'node_modules/.neo-prepare-build-incomplete'))).toBe(true);
 
-        // Call 2: next prepareApp sees missing built marker -> runs build-all (no redundant install) and stageApp sees fresh 14.2.0 output
+        // Call 2: next prepareApp sees incomplete build -> runs build-all (no redundant install) and stageApp sees fresh 14.2.0 output
         calls.length = 0;
         await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
         expect(calls).toEqual([
             {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
         ]);
+        expect(await fs.pathExists(path.join(neoDir, 'node_modules/.neo-prepare-build-incomplete'))).toBe(false);
 
         const staged = await stageApp('neo', {rootDir: fakeRoot, stageRoot});
         expect(await fs.readJson(path.join(staged, APPS.neo.built))).toEqual({version: '14.2.0'});
@@ -612,6 +617,17 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
         calls.length = 0;
         await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
         expect(calls).toEqual([]);
+
+        // Abrupt termination (SIGKILL) leaving BOTH builtPath and incomplete marker on disk still forces rebuild on next call
+        await fs.outputFile(path.join(neoDir, 'node_modules/.neo-prepare-build-incomplete'), '');
+        await fs.outputFile(distBundle, '// stale pre-kill dist\n');
+        calls.length = 0;
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+        expect(await fs.readFile(distBundle, 'utf8')).toBe('// built with 14.2.0\n');
+        expect(await fs.pathExists(path.join(neoDir, 'node_modules/.neo-prepare-build-incomplete'))).toBe(false);
     });
 
     test('a staged React copy starts without the Vite cache of the original, and links nothing but its node_modules', async () => {
