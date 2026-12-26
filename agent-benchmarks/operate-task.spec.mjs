@@ -295,10 +295,15 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
             for (const run of [1, 2]) {
                 const {manifest, verdicts} = await readRun(outDir, arm, run);
 
+                const {dir, frameworkPackage} = APPS[ARM_DECLARATIONS[arm].stack],
+                      installedVersion        = (await fs.readJson(path.join(ROOT_DIR, dir, 'node_modules', ...frameworkPackage.split('/'), 'package.json'))).version,
+                      expectedEngine          = `${frameworkPackage}@${installedVersion}`;
+
                 expect(manifest, `run ${run}`).toMatchObject({
-                    task: OPERATE_TASK, arm, engine: resolveArmFrameworkVersion(arm, ROOT_DIR), run, runs: 2, pass: true, runOutcome: 'passed', exit: {code: 0, signal: null, timedOut: false}
+                    task: OPERATE_TASK, arm, engine: expectedEngine, run, runs: 2, pass: true, runOutcome: 'passed', exit: {code: 0, signal: null, timedOut: false}
                 });
-                expect(manifest.engine, `run ${run} engine`).toBeTruthy();
+                expect(manifest.engine, `run ${run} engine matches resolveArmFrameworkVersion`).toBe(resolveArmFrameworkVersion(arm, ROOT_DIR));
+                expect(manifest.engine, `run ${run} engine is exact installed version`).not.toMatch(/@[\^~]/);
                 expect(manifest.timeToGreenMs, `run ${run}`).toBeGreaterThanOrEqual(0);
                 expect(verdicts, `run ${run}`).toHaveLength(1);
                 expect(verdicts[0], `run ${run}`).toMatchObject({type: 'benchmark_verification', arm, pass: true, score: 1});
@@ -490,6 +495,8 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
                   calls.push({bin, args, cwd: opts.cwd});
                   if (args[0] === 'install' && opts.cwd === neoDir) {
                       await fs.outputJson(path.join(neoDir, 'node_modules/neo.mjs/package.json'), {name: 'neo.mjs', version: '14.2.0'});
+                  } else if (args[0] === 'run' && args[1] === 'build-all' && opts.cwd === neoDir) {
+                      await fs.outputJson(path.join(neoDir, APPS.neo.built), {themes: [], version: '14.2.0'});
                   }
               };
 
@@ -549,6 +556,62 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
 
         await fs.outputJson(path.join(reactDir, 'node_modules/react/package.json'), {name: 'react', version: '18.3.1'});
         expect(await isInstalledFrameworkStale(reactDir, 'react')).toBe(true);
+    });
+
+    test('prepareApp retires the stale Neo build marker before reinstall so a failed build forces rebuild on the next call', async () => {
+        const fakeRoot   = path.join(tempRoot, 'prepare-app-failed-build'),
+              stageRoot  = path.join(tempRoot, 'prepare-app-failed-build-staged'),
+              neoDir     = path.join(fakeRoot, APPS.neo.dir),
+              builtPath  = path.join(neoDir, APPS.neo.built),
+              distBundle = path.join(neoDir, 'dist/development/bundle.js');
+
+        await fs.outputJson(path.join(neoDir, 'package.json'), {dependencies: {'neo.mjs': '14.2.0'}});
+        await fs.outputJson(path.join(neoDir, 'node_modules/neo.mjs/package.json'), {name: 'neo.mjs', version: '14.1.0'});
+        await fs.outputJson(builtPath, {version: '14.1.0'});
+        await fs.outputFile(distBundle, '// built with 14.1.0\n');
+
+        let failNextBuild = true;
+        const calls   = [],
+              mockRun = async (bin, args, opts) => {
+                  calls.push({bin, args, cwd: opts.cwd});
+                  if (args[0] === 'install') {
+                      // The stale build marker must already be retired before npm install runs
+                      expect(await fs.pathExists(builtPath)).toBe(false);
+                      await fs.outputJson(path.join(neoDir, 'node_modules/neo.mjs/package.json'), {name: 'neo.mjs', version: '14.2.0'});
+                  } else if (args[0] === 'run' && args[1] === 'build-all') {
+                      if (failNextBuild) {
+                          failNextBuild = false;
+                          throw new Error('simulated build-all failure');
+                      }
+                      await fs.outputJson(builtPath, {version: '14.2.0'});
+                      await fs.outputFile(distBundle, '// built with 14.2.0\n');
+                  }
+              };
+
+        // Call 1: install updates neo.mjs 14.1.0 -> 14.2.0, then build-all fails -> rejects and stale built marker stays retired
+        await expect(prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun})).rejects.toThrow('simulated build-all failure');
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['install', '--no-audit', '--no-fund'], cwd: neoDir},
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+        expect(await isInstalledFrameworkStale(neoDir, 'neo.mjs')).toBe(false);
+        expect(await fs.pathExists(builtPath)).toBe(false);
+
+        // Call 2: next prepareApp sees missing built marker -> runs build-all (no redundant install) and stageApp sees fresh 14.2.0 output
+        calls.length = 0;
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+
+        const staged = await stageApp('neo', {rootDir: fakeRoot, stageRoot});
+        expect(await fs.readJson(path.join(staged, APPS.neo.built))).toEqual({version: '14.2.0'});
+        expect(await fs.readFile(path.join(staged, 'dist/development/bundle.js'), 'utf8')).toBe('// built with 14.2.0\n');
+
+        // Call 3: unchanged directory after successful build -> complete no-op
+        calls.length = 0;
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([]);
     });
 
     test('a staged React copy starts without the Vite cache of the original, and links nothing but its node_modules', async () => {

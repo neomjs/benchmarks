@@ -143,7 +143,9 @@ export async function isInstalledFrameworkStale(cwd, frameworkPackage) {
 
 /**
  * @summary Installs an app's dependencies when `node_modules` is missing or its primary framework package is stale
- * relative to `package.json`, and builds an app that declares `built` when its build artifact is missing or after a reinstall.
+ * relative to `package.json`, and builds an app that declares `built` when its build artifact is missing or after a
+ * reinstall. When a reinstall is needed for an app with `built`, removes the stale `built` marker before installing so
+ * an interrupted or failed build cannot leave an outdated marker behind and skip rebuilding on the next run.
  * @param {String} stack `neo`, `react` or `angular`
  * @param {Object} options
  * @param {String} options.rootDir The repository root
@@ -159,6 +161,9 @@ export async function prepareApp(stack, {rootDir, runCommand = execFileAsync}) {
         (frameworkPackage ? await isInstalledFrameworkStale(cwd, frameworkPackage) : false);
 
     if (needsInstall) {
+        if (built) {
+            await fs.remove(path.join(cwd, built));
+        }
         await npm(install, '--no-audit', '--no-fund');
     }
 
