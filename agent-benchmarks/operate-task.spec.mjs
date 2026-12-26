@@ -11,9 +11,10 @@ import {
     allocateFreePort,
     isAgentTranscriptEvent,
     readVerificationRuns,
+    resolveArmFrameworkVersion,
     stageArmWorkspace
 } from './runner/runAgentBenchmark.mjs';
-import {APPS, launchBrowser, openAppPage, prepareApp, stageApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
+import {APPS, isInstalledFrameworkStale, launchBrowser, openAppPage, prepareApp, stageApp, startServer, stopServer} from './tasks/operate-interactive-benchmark/apps.mjs';
 import {checkOperateEndState, readGridState}                                            from './tasks/operate-interactive-benchmark/checker.mjs';
 import {FIXED_TARGETS_QUERY, JOURNAL_ATTRIBUTE, OPERATIONS, STACKS}                     from './tasks/operate-interactive-benchmark/operations.mjs';
 
@@ -295,8 +296,9 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
                 const {manifest, verdicts} = await readRun(outDir, arm, run);
 
                 expect(manifest, `run ${run}`).toMatchObject({
-                    task: OPERATE_TASK, arm, run, runs: 2, pass: true, runOutcome: 'passed', exit: {code: 0, signal: null, timedOut: false}
+                    task: OPERATE_TASK, arm, engine: resolveArmFrameworkVersion(arm, ROOT_DIR), run, runs: 2, pass: true, runOutcome: 'passed', exit: {code: 0, signal: null, timedOut: false}
                 });
+                expect(manifest.engine, `run ${run} engine`).toBeTruthy();
                 expect(manifest.timeToGreenMs, `run ${run}`).toBeGreaterThanOrEqual(0);
                 expect(verdicts, `run ${run}`).toHaveLength(1);
                 expect(verdicts[0], `run ${run}`).toMatchObject({type: 'benchmark_verification', arm, pass: true, score: 1});
@@ -464,6 +466,89 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
         } finally {
             await Promise.all(Object.values(staged).map(({stageRoot}) => fs.remove(stageRoot)));
         }
+    });
+
+    test('prepareApp detects stale or missing installed framework packages and reinstalls + rebuilds even when the build artifact already exists', async () => {
+        const fakeRoot = path.join(tempRoot, 'prepare-app-staleness'),
+              neoDir   = path.join(fakeRoot, APPS.neo.dir),
+              reactDir = path.join(fakeRoot, APPS.react.dir),
+              ngDir    = path.join(fakeRoot, APPS.angular.dir);
+
+        expect(APPS.neo.frameworkPackage).toBe('neo.mjs');
+        expect(APPS.react.frameworkPackage).toBe('react');
+        expect(APPS.angular.frameworkPackage).toBe('@angular/core');
+
+        await fs.outputJson(path.join(neoDir, 'package.json'), {dependencies: {'neo.mjs': '14.2.0'}});
+        await fs.outputJson(path.join(neoDir, APPS.neo.built), {themes: []});
+
+        // 1. node_modules directory exists but node_modules/neo.mjs/package.json is missing -> stale, reinstall + rebuild
+        await fs.ensureDir(path.join(neoDir, 'node_modules'));
+        expect(await isInstalledFrameworkStale(neoDir, 'neo.mjs')).toBe(true);
+
+        const calls = [],
+              mockRun = async (bin, args, opts) => {
+                  calls.push({bin, args, cwd: opts.cwd});
+                  if (args[0] === 'install' && opts.cwd === neoDir) {
+                      await fs.outputJson(path.join(neoDir, 'node_modules/neo.mjs/package.json'), {name: 'neo.mjs', version: '14.2.0'});
+                  }
+              };
+
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['install', '--no-audit', '--no-fund'], cwd: neoDir},
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+
+        // 2. Installed neo.mjs@14.1.0 is stale against pinned 14.2.0, even though resources/theme-map.json already exists -> reinstall + ALWAYS rebuild
+        calls.length = 0;
+        await fs.outputJson(path.join(neoDir, 'node_modules/neo.mjs/package.json'), {name: 'neo.mjs', version: '14.1.0'});
+        expect(await isInstalledFrameworkStale(neoDir, 'neo.mjs')).toBe(true);
+
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['install', '--no-audit', '--no-fund'], cwd: neoDir},
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+
+        // 3. Installed neo.mjs@14.2.0 matches pinned 14.2.0 and build artifact exists -> no-op
+        calls.length = 0;
+        expect(await isInstalledFrameworkStale(neoDir, 'neo.mjs')).toBe(false);
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([]);
+
+        // 4. Installed neo.mjs@14.2.0 is fresh, but build artifact is missing -> rebuild only, no reinstall
+        calls.length = 0;
+        await fs.remove(path.join(neoDir, APPS.neo.built));
+        await prepareApp('neo', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['run', 'build-all', '--', '-l', 'no'], cwd: neoDir}
+        ]);
+
+        // 5. Caret ranges: @angular/core@19.2.14 satisfies ^19.2.0 (no reinstall), while 19.1.9 triggers npm ci (no build-all)
+        await fs.outputJson(path.join(ngDir, 'package.json'), {dependencies: {'@angular/core': '^19.2.0'}});
+        await fs.outputJson(path.join(ngDir, 'node_modules/@angular/core/package.json'), {name: '@angular/core', version: '19.2.14'});
+        expect(await isInstalledFrameworkStale(ngDir, '@angular/core')).toBe(false);
+
+        calls.length = 0;
+        await prepareApp('angular', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([]);
+
+        await fs.outputJson(path.join(ngDir, 'node_modules/@angular/core/package.json'), {name: '@angular/core', version: '19.1.9'});
+        expect(await isInstalledFrameworkStale(ngDir, '@angular/core')).toBe(true);
+
+        calls.length = 0;
+        await prepareApp('angular', {rootDir: fakeRoot, runCommand: mockRun});
+        expect(calls).toEqual([
+            {bin: 'npm', args: ['ci', '--no-audit', '--no-fund'], cwd: ngDir}
+        ]);
+
+        // 6. React caret range: 19.1.1 satisfies ^19.1.1, while 18.3.1 is stale
+        await fs.outputJson(path.join(reactDir, 'package.json'), {dependencies: {react: '^19.1.1'}});
+        await fs.outputJson(path.join(reactDir, 'node_modules/react/package.json'), {name: 'react', version: '19.1.1'});
+        expect(await isInstalledFrameworkStale(reactDir, 'react')).toBe(false);
+
+        await fs.outputJson(path.join(reactDir, 'node_modules/react/package.json'), {name: 'react', version: '18.3.1'});
+        expect(await isInstalledFrameworkStale(reactDir, 'react')).toBe(true);
     });
 
     test('a staged React copy starts without the Vite cache of the original, and links nothing but its node_modules', async () => {

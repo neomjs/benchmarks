@@ -49,11 +49,13 @@ import {
     formatComparisonMarkdown,
     redactCredentials,
     redactDiagnosticValue,
+    resolveArmFrameworkVersion,
     resolveEffectiveGeminiMcpConfig,
     runArmVerification,
     runCleanRoomArm,
     readVerificationRuns,
     sanitizeCleanRoomEnv,
+    splitMcpToolName,
     stageArmWorkspace,
     stageHarnessCredentials,
     verifyCodexMcpPreflight
@@ -493,6 +495,52 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         for (const toolName of ['browser_click', 'browser_snapshot', 'browser_navigate', 'browser_evaluate', 'browser_take_screenshot', 'browser_console_messages', 'browser_network_requests', 'browser_run_code']) {
             expect(classifyToolCall({toolName: `mcp__playwright__${toolName}`}), toolName).toBe('other');
             expect(classifyToolCall({toolName: `playwright_${toolName}`}), toolName).toBe('other');
+        }
+
+        // Verify splitMcpToolName normalizes Gemini CLI Playwright MCP prefixes alongside Claude/Codex double-underscore prefixes
+        expect(splitMcpToolName('', 'playwright_browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(splitMcpToolName('', 'mcp_playwright_browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(splitMcpToolName('', 'mcp__playwright__browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(adaptTranscriptEntry({
+            type      : 'tool_use',
+            tool_name : 'playwright_browser_click',
+            parameters: {ref: 'e1'}
+        }).toolCalls).toEqual([{serverName: 'playwright', toolName: 'browser_click', input: {ref: 'e1'}}]);
+        expect(adaptTranscriptEntry({
+            type      : 'tool_use',
+            tool_name : 'mcp_playwright_browser_click',
+            parameters: {ref: 'e2'}
+        }).toolCalls).toEqual([{serverName: 'playwright', toolName: 'browser_click', input: {ref: 'e2'}}]);
+
+        // Verify resolveArmFrameworkVersion resolves both build arms (from arms/<arm>/package.json) and operate arms (from apps/*/package.json)
+        expect(resolveArmFrameworkVersion('arm-a-react-ag-grid-mcp', ROOT_DIR)).toBe('ag-grid-community@36.2.0');
+        expect(resolveArmFrameworkVersion('arm-b-neo-kb-only', ROOT_DIR)).toBe('neo.mjs@14.1.0');
+        expect(resolveArmFrameworkVersion('arm-c-neo-kb-neural-link', ROOT_DIR)).toBe('neo.mjs@14.1.0');
+        expect(resolveArmFrameworkVersion('operate-neo-neural-link', ROOT_DIR)).toBe('neo.mjs@14.2.0');
+        expect(resolveArmFrameworkVersion('operate-neo-dom', ROOT_DIR)).toBe('neo.mjs@14.2.0');
+        expect(resolveArmFrameworkVersion('operate-react-dom', ROOT_DIR)).toBe('react@^19.1.1');
+        expect(resolveArmFrameworkVersion('operate-angular-dom', ROOT_DIR)).toBe('@angular/core@^19.2.0');
+        expect(resolveArmFrameworkVersion('arm-z-unknown', ROOT_DIR)).toBeNull();
+        expect(resolveArmFrameworkVersion('constructor', ROOT_DIR)).toBeNull();
+
+        for (const [arm, expectedEngine] of [
+            ['operate-neo-neural-link', 'neo.mjs@14.2.0'],
+            ['operate-neo-dom',         'neo.mjs@14.2.0'],
+            ['operate-react-dom',       'react@^19.1.1'],
+            ['operate-angular-dom',     '@angular/core@^19.2.0']
+        ]) {
+            const opTelemetry = parseTranscriptTelemetry('', {arm}),
+                  opManifest  = buildRunManifest({
+                      telemetry: opTelemetry,
+                      task     : OPERATE_TASK,
+                      run      : 1,
+                      runs     : 1,
+                      startedAt: new Date('2026-12-26T10:00:00.000Z'),
+                      endedAt  : new Date('2026-12-26T10:00:01.000Z'),
+                      rootDir  : ROOT_DIR
+                  });
+            expect(opTelemetry.versions.frameworkVersion, arm).toBe(expectedEngine);
+            expect(opManifest.engine, arm).toBe(expectedEngine);
         }
 
         // Verify adaptTranscriptEntry splits mcp__<server>__<tool> into serverName + toolName directly
@@ -1051,6 +1099,9 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 NEO_PLANE_DATA_ROOT   : '/private/plane',
                 NEO_NL_PORT           : '8081',
                 AGY_ACCOUNT                 : 'work',
+                ANTIGRAVITY_AGENT           : '1',
+                ANTIGRAVITY_CLI_ALIAS       : 'agy',
+                ANTIGRAVITY_EDITOR_APP_ROOT : '/Applications/Antigravity.app',
                 GEMINI_CLI_IDE_SERVER       : '12345',
                 SANDBOX_ENV                 : 'GEMINI_CLI_SYSTEM_SETTINGS_PATH=/host/sys.json,NEO_NL_PORT=9999',
                 SANDBOX_MOUNTS              : '/host/gemini:/home/node/.gemini:ro',

@@ -444,7 +444,8 @@ export function isAgentTranscriptEvent(entry = {}) {
 }
 
 /**
- * @summary Resolves the pinned framework/engine version string for an arm from its `package.json`.
+ * @summary Resolves the pinned framework/engine version string for an arm from its `package.json`, falling back for
+ * operate arms to the operated app's `package.json` (`APPS[ARM_DECLARATIONS[arm].stack].dir`).
  * @param {String} arm
  * @param {String} [rootDir=ROOT_DIR]
  * @returns {String|null}
@@ -452,15 +453,31 @@ export function isAgentTranscriptEvent(entry = {}) {
 export function resolveArmFrameworkVersion(arm, rootDir = ROOT_DIR) {
     try {
         const pkgPath = path.join(rootDir, 'agent-benchmarks/arms', arm, 'package.json');
-        if (!fs.existsSync(pkgPath)) return null;
-        const pkg  = fs.readJsonSync(pkgPath),
-              deps = pkg.dependencies || {};
-        if (deps['ag-grid-community']) {
-            return `ag-grid-community@${deps['ag-grid-community']}`;
+        if (fs.existsSync(pkgPath)) {
+            const pkg  = fs.readJsonSync(pkgPath),
+                  deps = pkg.dependencies || {};
+            if (deps['ag-grid-community']) {
+                return `ag-grid-community@${deps['ag-grid-community']}`;
+            }
+            if (deps['neo.mjs']) {
+                return `neo.mjs@${deps['neo.mjs']}`;
+            }
         }
-        if (deps['neo.mjs']) {
-            return `neo.mjs@${deps['neo.mjs']}`;
+
+        const stack   = Object.hasOwn(ARM_DECLARATIONS, arm) ? ARM_DECLARATIONS[arm].stack : null,
+              appSpec = stack && Object.hasOwn(APPS, stack) ? APPS[stack] : null;
+
+        if (appSpec?.frameworkPackage) {
+            const appPkgPath = path.join(rootDir, appSpec.dir, 'package.json');
+            if (fs.existsSync(appPkgPath)) {
+                const appDeps = fs.readJsonSync(appPkgPath).dependencies || {},
+                      version = appDeps[appSpec.frameworkPackage];
+                if (version) {
+                    return `${appSpec.frameworkPackage}@${version}`;
+                }
+            }
         }
+
         return null;
     } catch {
         return null;
@@ -545,7 +562,7 @@ export function splitMcpToolName(serverName = '', toolName = '') {
             tool   = parts.slice(1).join('__');
         }
     } else if (!server) {
-        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base)_(.+)$/i);
+        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base|playwright)_(.+)$/i);
         if (geminiPrefixMatch) {
             server = geminiPrefixMatch[1].toLowerCase().replaceAll('_', '-');
             tool   = geminiPrefixMatch[2];
@@ -1245,6 +1262,7 @@ export function sanitizeCleanRoomEnv(baseEnv = process.env, extraEnv = {}) {
             value === undefined ||
             key.startsWith('NEO_') ||
             key.startsWith('AGY_') ||
+            key.startsWith('ANTIGRAVITY_') ||
             key.startsWith('GEMINI_CLI_') ||
             key.startsWith('SANDBOX_') ||
             key === 'GEMINI_SANDBOX_PROXY_COMMAND' ||
