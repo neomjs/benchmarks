@@ -85,9 +85,7 @@ export class AppComponent implements AfterViewInit, OnDestroy {
   create1M() { record('create1M'); this.rowData.set(this.dataService.buildData(1000000)); }
   update() {
     record('update');
-    const updatedData = this.dataService.updateData();
-    this.rowData.set(updatedData);
-    this.gridApi.setGridOption('rowData', updatedData);
+    this.rowData.set(this.dataService.updateData());
   }
   select() {
     record('select');
@@ -121,7 +119,6 @@ export class AppComponent implements AfterViewInit, OnDestroy {
         const newData = [...currentData];
         [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
         this.rowData.set(newData);
-        this.gridApi.setGridOption('rowData', newData);
       }
       return;
     }
@@ -141,7 +138,6 @@ export class AppComponent implements AfterViewInit, OnDestroy {
           const newData = [...currentData];
           [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
           this.rowData.set(newData);
-          this.gridApi.setGridOption('rowData', newData);
         }
       }
     }
@@ -154,7 +150,6 @@ export class AppComponent implements AfterViewInit, OnDestroy {
       const newData = [...currentData];
       newData.splice(indexToRemove, 1);
       this.rowData.set(newData);
-      this.gridApi.setGridOption('rowData', newData);
     }
   }
   clear() {
