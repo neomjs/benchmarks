@@ -3,7 +3,7 @@
 ## Task & Tooling Surface
 
 - **Task Specification:** Follow [`../../tasks/operate-interactive-benchmark/PROMPT.md`](../../tasks/operate-interactive-benchmark/PROMPT.md).
-- **Stack:** The Interactive Benchmark app in Neo.mjs 14.1.0 (a `Neo.grid.Container`).
+- **Stack:** The Interactive Benchmark app in Neo.mjs 14.3.0 (a `Neo.grid.Container`).
 - **Tool Surface:** The Neural Link MCP server (`neural-link`, `neo-neural-link`), connected to the running app: its live components, store and DOM.
 
 ## The app is already open
