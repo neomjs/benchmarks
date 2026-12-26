@@ -3,7 +3,7 @@
 ## Task & Tooling Surface
 
 - **Task Specification:** Follow [`../../tasks/operate-interactive-benchmark/PROMPT.md`](../../tasks/operate-interactive-benchmark/PROMPT.md).
-- **Stack:** The Interactive Benchmark app in Angular 19 (an AG Grid).
+- **Stack:** The Interactive Benchmark app in Angular 22 (AG Grid 37).
 - **Tool Surface:** Playwright MCP (`@playwright/mcp`), attached to the browser that has the app open.
 
 ## The app is already open

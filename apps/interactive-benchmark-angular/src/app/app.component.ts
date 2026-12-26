@@ -1,6 +1,7 @@
-import { Component, ViewChild, ElementRef, AfterViewInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, OnDestroy, ViewChild, inject, signal } from '@angular/core';
+import { AgGridAngular } from 'ag-grid-angular';
+import { GridApi, GridOptions, themeQuartz } from 'ag-grid-community';
 import { DataService, RowData } from './data.service';
-import { ColDef, GridApi, GridOptions, GridReadyEvent } from 'ag-grid-community';
 
 /**
  * @summary The row positions Select, Swap and Remove act on while the page is opened with `?targets=fixed`, else null.
@@ -29,22 +30,26 @@ function record(id: string) {
 
 @Component({
   selector: 'app-root',
+  imports: [AgGridAngular],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
-  standalone: false
+  changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class AppComponent implements AfterViewInit, OnDestroy {
-  rowData: RowData[] = [];
-  selectedRow: number | null = null;
-  private gridApi!: GridApi;
+  private readonly dataService = inject(DataService);
 
-  public gridOptions: GridOptions = {
+  readonly rowData = signal<RowData[]>([]);
+  selectedRow: number | null = null;
+  private gridApi!: GridApi<RowData>;
+
+  public gridOptions: GridOptions<RowData> = {
+    theme: themeQuartz,
     columnDefs: [
-      { field: 'id', valueGetter: params => params.data.id, flex: 1 },
-      { field: 'label', valueGetter: params => params.data.label, flex: 2 }
+      { field: 'id', valueGetter: params => params.data?.id, flex: 1 },
+      { field: 'label', valueGetter: params => params.data?.label, flex: 2 }
     ],
     animateRows: false,
-    rowSelection: {mode: 'singleRow'},
+    rowSelection: { mode: 'singleRow' },
     rowHeight: 32,
     rowBuffer: 3,
     getRowId: (params) => String(params.data.id),
@@ -54,70 +59,70 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     }
   };
 
-  mainThreadCounter = 0;
-  private counterInterval: any;
-  private feedInterval: any;
+  readonly mainThreadCounter = signal(0);
+  private counterInterval: ReturnType<typeof setInterval> | null = null;
+  private feedInterval: ReturnType<typeof setInterval> | null = null;
 
   @ViewChild('heavyCalcOutput') heavyCalcOutput!: ElementRef;
 
-  constructor(private dataService: DataService, private cdr: ChangeDetectorRef) {}
-
   ngAfterViewInit() {
     this.counterInterval = setInterval(() => {
-      this.mainThreadCounter++;
-      this.cdr.detectChanges(); // Manually trigger change detection
+      this.mainThreadCounter.update(count => count + 1);
     }, 100);
   }
 
   ngOnDestroy() {
-    clearInterval(this.counterInterval);
+    if (this.counterInterval) {
+      clearInterval(this.counterInterval);
+    }
     if (this.feedInterval) {
       clearInterval(this.feedInterval);
     }
   }
 
-  create10k() { record('create'); this.rowData = this.dataService.buildData(10000); }
-  create100k() { record('create100k'); this.rowData = this.dataService.buildData(100000); }
-  create1M() { record('create1M'); this.rowData = this.dataService.buildData(1000000); }
+  create10k() { record('create'); this.rowData.set(this.dataService.buildData(10000)); }
+  create100k() { record('create100k'); this.rowData.set(this.dataService.buildData(100000)); }
+  create1M() { record('create1M'); this.rowData.set(this.dataService.buildData(1000000)); }
   update() {
     record('update');
-    const updatedData = this.dataService.updateData();
-    this.gridApi.setGridOption('rowData', updatedData);
+    this.rowData.set(this.dataService.updateData());
   }
   select() {
     record('select');
     if (fixedTargets) {
       const node = this.gridApi?.getDisplayedRowAtIndex(fixedTargets.select);
-      if (node) {
+      if (node && node.data) {
         node.setSelected(true);
         this.selectedRow = node.data.id;
         this.gridApi.ensureNodeVisible(node);
       }
       return;
     }
-    if (this.gridApi && this.rowData.length > 0) {
+    if (this.gridApi && this.rowData().length > 0) {
       const visibleNodes = this.gridApi.getRenderedNodes();
       if (visibleNodes.length > 0) {
         const randomNode = visibleNodes[Math.floor(Math.random() * visibleNodes.length)];
-        randomNode.setSelected(true);
-        this.selectedRow = randomNode.data.id;
-        this.gridApi.ensureNodeVisible(randomNode);
+        if (randomNode.data) {
+          randomNode.setSelected(true);
+          this.selectedRow = randomNode.data.id;
+          this.gridApi.ensureNodeVisible(randomNode);
+        }
       }
     }
   }
   swap() {
     record('swap');
+    const currentData = this.rowData();
     if (fixedTargets) {
       const [index1, index2] = fixedTargets.swap;
-      if (this.gridApi && this.rowData.length > index2) {
-        const newData = [...this.rowData];
+      if (this.gridApi && currentData.length > index2) {
+        const newData = [...currentData];
         [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
-        this.rowData = newData;
-        this.gridApi.setGridOption('rowData', this.rowData);
+        this.rowData.set(newData);
       }
       return;
     }
-    if (this.gridApi && this.rowData.length > 1) {
+    if (this.gridApi && currentData.length > 1) {
       const visibleNodes = this.gridApi.getRenderedNodes();
       if (visibleNodes.length > 1) {
         const node1 = visibleNodes[Math.floor(Math.random() * visibleNodes.length)];
@@ -126,29 +131,30 @@ export class AppComponent implements AfterViewInit, OnDestroy {
           node2 = visibleNodes[Math.floor(Math.random() * visibleNodes.length)];
         }
 
-        const index1 = this.rowData.findIndex(d => d.id === node1.data.id);
-        const index2 = this.rowData.findIndex(d => d.id === node2.data.id);
+        const index1 = currentData.findIndex(d => d.id === node1.data?.id);
+        const index2 = currentData.findIndex(d => d.id === node2.data?.id);
 
-        const newData = [...this.rowData];
-        [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
-        this.rowData = newData;
-        this.gridApi.setGridOption('rowData', this.rowData);
+        if (index1 !== -1 && index2 !== -1) {
+          const newData = [...currentData];
+          [newData[index1], newData[index2]] = [newData[index2], newData[index1]];
+          this.rowData.set(newData);
+        }
       }
     }
   }
   remove() {
     record('remove');
-    if (this.rowData.length > 0) {
-      const indexToRemove = fixedTargets ? fixedTargets.remove : Math.floor(Math.random() * this.rowData.length);
-      const newData = [...this.rowData];
+    const currentData = this.rowData();
+    if (currentData.length > 0) {
+      const indexToRemove = fixedTargets ? fixedTargets.remove : Math.floor(Math.random() * currentData.length);
+      const newData = [...currentData];
       newData.splice(indexToRemove, 1);
-      this.rowData = newData;
-      this.gridApi.setGridOption('rowData', this.rowData);
+      this.rowData.set(newData);
     }
   }
   clear() {
     record('clear');
-    this.rowData = this.dataService.clearData();
+    this.rowData.set(this.dataService.clearData());
     this.selectedRow = null;
   }
 
@@ -191,8 +197,10 @@ export class AppComponent implements AfterViewInit, OnDestroy {
           this.gridApi.applyTransaction({ update: updatedRecords });
         } else {
           console.log('No rows to update. Stopping real-time feed.');
-          clearInterval(this.feedInterval);
-          this.feedInterval = null;
+          if (this.feedInterval !== null) {
+            clearInterval(this.feedInterval);
+            this.feedInterval = null;
+          }
         }
       }, 5);
     }

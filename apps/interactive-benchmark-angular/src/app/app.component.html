@@ -17,14 +17,13 @@
       <div class="spinner"></div>
       <input type="text" placeholder="Type here to test UI responsiveness" />
       <div #heavyCalcOutput style="margin-left: 10px;"></div>
-      <div style="margin-left: 10px; font-weight: bold; min-width: 8.2em;">Counter: {{ mainThreadCounter }}</div>
+      <div style="margin-left: 10px; font-weight: bold; min-width: 8.2em;">Counter: {{ mainThreadCounter() }}</div>
     </div>
     <div class="grid-container">
       <ag-grid-angular
         style="width: 100%; height: 100%;"
-        class="ag-theme-quartz"
         [gridOptions]="gridOptions"
-        [rowData]="rowData"
+        [rowData]="rowData()"
       >
       </ag-grid-angular>
     </div>

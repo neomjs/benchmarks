@@ -32,9 +32,9 @@ async function waitForGridReady(page, expectedRowCount, timeout = 10000) {
  */
 const runDiscreteScrollBenchmark = (scrollAmountRows, numScrolls, rowHeight, gridRenderOffset) => {
     return new Promise(async (resolve, reject) => {
-        const scrollableElement = document.querySelector('.ag-body-viewport');
+        const scrollableElement = document.querySelector('.ag-grid-viewport, .ag-body-viewport');
         if (!scrollableElement) {
-            reject(new Error('Scrollable element .ag-body-viewport not found.'));
+            reject(new Error('Scrollable element .ag-grid-viewport / .ag-body-viewport not found.'));
             return;
         }
 

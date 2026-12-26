@@ -1,10 +1,12 @@
-import { platformBrowser } from '@angular/platform-browser';
-import { AppModule } from './app/app.module';
-import { ModuleRegistry, AllCommunityModule } from 'ag-grid-community';
+import { provideBrowserGlobalErrorListeners } from '@angular/core';
+import { bootstrapApplication } from '@angular/platform-browser';
+import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
+import { AppComponent } from './app/app.component';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
-platformBrowser().bootstrapModule(AppModule, {
-  ngZoneEventCoalescing: true,
-})
-  .catch(err => console.error(err));
+bootstrapApplication(AppComponent, {
+  providers: [
+    provideBrowserGlobalErrorListeners()
+  ]
+}).catch(err => console.error(err));

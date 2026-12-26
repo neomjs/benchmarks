@@ -138,7 +138,7 @@ The build task asks an agent to write an app, this task asks it to use one: pres
 | **`operate-neo-neural-link`** | Neo.mjs (`Neo.grid.Container`) | Neural Link (`neo-neural-link@1.0.0`) |
 | **`operate-neo-dom`** | Neo.mjs | Playwright MCP (`@playwright/mcp@0.0.86`), over the DOM |
 | **`operate-react-dom`** | React 19 (TanStack Table) | Playwright MCP |
-| **`operate-angular-dom`** | Angular 19 (AG Grid) | Playwright MCP |
+| **`operate-angular-dom`** | Angular 22 (AG Grid 37) | Playwright MCP |
 
 Per run, the runner does everything around the page, the agent only operates it. It stages a copy of the app below the stage root (its `node_modules` and build output are linked to the original, the cache its dev server fills (`.vite`, `.angular`) is left out and starts empty, the rest is copied, so every arm owns its configuration: `operate-neo-neural-link`'s `neo-config.json` gets `useAiClient: "development"` and `neuralLinkUrl` on the allocated bridge port, `operate-neo-dom`'s neither), serves it on a free port, launches one headless Chromium with a free `--remote-debugging-port`, opens the app with `?targets=fixed` as the browser's only page (Select, Swap and Remove then act on fixed rows, 2, 1 with 3, and 5, so every stack ends in one checkable state) and waits for its grid. That endpoint is `AGENT_BENCH_CDP_URL` in the agent's environment and the `--cdp-endpoint` of its Playwright MCP server. When the agent stops, the runner reads the page it opened with the checker ([`checker.mjs`](./tasks/operate-interactive-benchmark/checker.mjs)) and appends one `benchmark_verification` record to `<arm>-verify-runs.jsonl`, carrying `pass` (all four operations, each once and in order, as the next paragraph explains), `score`, `sequence` and the result of each operation, so `pass`, `timeToGreenMs` and the manifest derive from it as for the build arms. The browser, the dev server and their ports go with the run. A page the agent closed scores no operation, and the record says why (`error`); one it navigated away from loses its rows, so its operations fail on what the page shows.
 
@@ -171,13 +171,11 @@ An app whose dependencies are missing is installed first (`npm ci`, `npm install
 
 ### Held-Back Non-Neo Stack Majors
 
-Same-major pins across the non-Neo arms were refreshed alongside `neo.mjs@14.3.0` (`#38`). The packages below remain held back from their newest npm majors for the documented reasons (no published numbers against the Angular operate arm go out until `#40` lands):
+Same-major pins across the non-Neo arms were refreshed alongside `neo.mjs@14.3.0` (`#38`), and `apps/interactive-benchmark-angular` moved to Angular 22 + AG Grid 37 (`#40`). The packages below remain held back from their newest npm majors for the documented reasons:
 
 | Package (Surface) | Version Used | Newest Version | Reason | Checked |
 |---|---|---|---|---|
 | `ag-grid-community` / `ag-grid-react` (`arm-a-react-ag-grid-mcp`) | `36.3.0` | `37.0.0` | `npx -y ag-mcp` caps `list_versions` at `36.3.0` and returns `isError: true` on `37.0.0`. | 2026-12-26 |
 | `vite` (`arm-a-react-ag-grid-mcp`, `apps/interactive-benchmark-react`) | `7.3.8` / `^7.3.8` | `8.4.6` | Breaking Rolldown major (`@vitejs/plugin-react` / build config migration outside `#38`). | 2026-12-26 |
 | `@tanstack/react-table` (`apps/interactive-benchmark-react`) | `^8.21.3` | `9.3.8` | Breaking major removes the `useReactTable` export used by `apps/interactive-benchmark-react`. | 2026-12-26 |
-| `@angular/core` / `@angular/*` & `@angular/cli` (`apps/interactive-benchmark-angular`) | `^19.2.25` / `^19.2.27` | `22.3.4` / `22.3.2` | Requires TypeScript 6.0 (`>=6.0 <6.1`) and standalone/zoneless migration across the app; tracked in `#40`. | 2026-12-26 |
-| `ag-grid-angular` / `ag-grid-community` (`apps/interactive-benchmark-angular`) | `^34.3.1` | `37.0.0` | `ag-grid-angular@36+` requires `@angular/core >=20` (`37.0.0` requires `>=21`) plus JS theming and `.ag-grid-viewport` selector updates; moves with Angular in `#40`. | 2026-12-26 |
-| `typescript` (`apps/interactive-benchmark-angular`) | `~5.7.2` | `7.1.2` | Angular 19 caps TypeScript at `<5.8`; moves to `~6.0.3` (Angular 22's peer range `>=6.0 <6.1`) in `#40`. | 2026-12-26 |
+| `typescript` (`apps/interactive-benchmark-angular`) | `~6.0.3` | `7.1.2` | Angular 22 (`@angular/compiler-cli` and `@angular/build`) requires `typescript >=6.0 <6.1`. | 2026-12-26 |
