@@ -444,7 +444,11 @@ export function isAgentTranscriptEvent(entry = {}) {
 }
 
 /**
- * @summary Resolves the pinned framework/engine version string for an arm from its `package.json`.
+ * @summary Resolves the framework/engine version string for an arm. Build arms resolve their pinned dependency from
+ * `agent-benchmarks/arms/<arm>/package.json`. Operate arms resolve from the operated app directory
+ * (`APPS[ARM_DECLARATIONS[arm].stack].dir` under `rootDir`), preferring the exact installed version in
+ * `node_modules/<frameworkPackage>/package.json` and falling back to the declared dependency in `package.json`
+ * when `node_modules` is not installed yet.
  * @param {String} arm
  * @param {String} [rootDir=ROOT_DIR]
  * @returns {String|null}
@@ -452,15 +456,48 @@ export function isAgentTranscriptEvent(entry = {}) {
 export function resolveArmFrameworkVersion(arm, rootDir = ROOT_DIR) {
     try {
         const pkgPath = path.join(rootDir, 'agent-benchmarks/arms', arm, 'package.json');
-        if (!fs.existsSync(pkgPath)) return null;
-        const pkg  = fs.readJsonSync(pkgPath),
-              deps = pkg.dependencies || {};
-        if (deps['ag-grid-community']) {
-            return `ag-grid-community@${deps['ag-grid-community']}`;
+        if (fs.existsSync(pkgPath)) {
+            const pkg  = fs.readJsonSync(pkgPath),
+                  deps = pkg.dependencies || {};
+            if (deps['ag-grid-community']) {
+                return `ag-grid-community@${deps['ag-grid-community']}`;
+            }
+            if (deps['neo.mjs']) {
+                return `neo.mjs@${deps['neo.mjs']}`;
+            }
         }
-        if (deps['neo.mjs']) {
-            return `neo.mjs@${deps['neo.mjs']}`;
+
+        const stack   = Object.hasOwn(ARM_DECLARATIONS, arm) ? ARM_DECLARATIONS[arm].stack : null,
+              appSpec = stack && Object.hasOwn(APPS, stack) ? APPS[stack] : null;
+
+        if (appSpec?.frameworkPackage) {
+            const appDir           = path.join(rootDir, appSpec.dir),
+                  installedPkgPath = path.join(appDir, 'node_modules', ...appSpec.frameworkPackage.split('/'), 'package.json');
+
+            if (fs.existsSync(installedPkgPath)) {
+                try {
+                    const installedPkg = fs.readJsonSync(installedPkgPath),
+                          installedVer = typeof installedPkg?.version === 'string' ? installedPkg.version.trim() : '';
+                    if (installedVer) {
+                        return `${appSpec.frameworkPackage}@${installedVer}`;
+                    }
+                } catch {
+                    // Fall back to the declared version in appDir/package.json
+                }
+            }
+
+            const appPkgPath = path.join(appDir, 'package.json');
+            if (fs.existsSync(appPkgPath)) {
+                const appDeps     = fs.readJsonSync(appPkgPath).dependencies || {},
+                      declaredVer = typeof appDeps[appSpec.frameworkPackage] === 'string'
+                          ? appDeps[appSpec.frameworkPackage].trim()
+                          : '';
+                if (declaredVer) {
+                    return `${appSpec.frameworkPackage}@${declaredVer}`;
+                }
+            }
         }
+
         return null;
     } catch {
         return null;
@@ -545,7 +582,7 @@ export function splitMcpToolName(serverName = '', toolName = '') {
             tool   = parts.slice(1).join('__');
         }
     } else if (!server) {
-        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base)_(.+)$/i);
+        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base|playwright)_(.+)$/i);
         if (geminiPrefixMatch) {
             server = geminiPrefixMatch[1].toLowerCase().replaceAll('_', '-');
             tool   = geminiPrefixMatch[2];
@@ -1033,6 +1070,7 @@ export function adaptTranscriptEntry(entry = {}) {
  * @param {String} [options.model]
  * @param {{harnessVersion?: String|null, frameworkVersion?: String|null}} [options.versions]
  * @param {Array<{timestamp?: String, pass: Boolean, durationMs?: Number}>} [options.verificationRuns=[]]
+ * @param {String} [options.rootDir=ROOT_DIR] Repository or staged root used to resolve `versions.frameworkVersion` when omitted.
  * - `resolvedModel` is the model the transcript reports (`null` when none does); `model` prefers the requested flag. `turns` and `costUsd` are what the harness reports (Claude Code's `result` line), `null` otherwise.
  * @returns {{arm: String, harness: String, model: String, resolvedModel: String|null, turns: Number|null, costUsd: Number|null, versions: {harnessVersion: String|null, frameworkVersion: String|null}, pass: Boolean, timeToGreenMs: Number|null, sessionDurationMs: Number|null, totalTokens: {inputTokens: Number, outputTokens: Number, cachedTokens: Number, total: Number}, toolCallsByServer: {docsKbQueries: Number, neuralLinkRuntimeCalls: Number, fileEdits: Number, shellTestRuns: Number, other: Number}, verificationFailures: Number}}
  */
@@ -1041,7 +1079,8 @@ export function parseTranscriptTelemetry(jsonlContent = '', {
     harness          = null,
     model            = null,
     versions         = {},
-    verificationRuns = []
+    verificationRuns = [],
+    rootDir          = ROOT_DIR
 } = {}) {
     const lines = String(jsonlContent).split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -1200,7 +1239,7 @@ export function parseTranscriptTelemetry(jsonlContent = '', {
             harnessVersion  : detectedHarnessVer,
             frameworkVersion: versions.frameworkVersion !== undefined
                 ? versions.frameworkVersion
-                : resolveArmFrameworkVersion(arm)
+                : resolveArmFrameworkVersion(arm, rootDir)
         },
         pass,
         timeToGreenMs,
@@ -1245,6 +1284,7 @@ export function sanitizeCleanRoomEnv(baseEnv = process.env, extraEnv = {}) {
             value === undefined ||
             key.startsWith('NEO_') ||
             key.startsWith('AGY_') ||
+            key.startsWith('ANTIGRAVITY_') ||
             key.startsWith('GEMINI_CLI_') ||
             key.startsWith('SANDBOX_') ||
             key === 'GEMINI_SANDBOX_PROXY_COMMAND' ||

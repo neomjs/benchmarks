@@ -9,9 +9,11 @@ import {pathToFileURL}       from 'node:url';
 import {generateRows}        from './tasks/grid-100k-multi-window/data/generateRows.mjs';
 import {
     APPS,
+    isInstalledFrameworkStale,
     launchBrowser,
     openAppPage,
     prepareApp,
+    stageApp,
     startServer,
     stopServer
 } from './tasks/operate-interactive-benchmark/apps.mjs';
@@ -49,11 +51,13 @@ import {
     formatComparisonMarkdown,
     redactCredentials,
     redactDiagnosticValue,
+    resolveArmFrameworkVersion,
     resolveEffectiveGeminiMcpConfig,
     runArmVerification,
     runCleanRoomArm,
     readVerificationRuns,
     sanitizeCleanRoomEnv,
+    splitMcpToolName,
     stageArmWorkspace,
     stageHarnessCredentials,
     verifyCodexMcpPreflight
@@ -495,6 +499,52 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             expect(classifyToolCall({toolName: `playwright_${toolName}`}), toolName).toBe('other');
         }
 
+        // Verify splitMcpToolName normalizes Gemini CLI Playwright MCP prefixes alongside Claude/Codex double-underscore prefixes
+        expect(splitMcpToolName('', 'playwright_browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(splitMcpToolName('', 'mcp_playwright_browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(splitMcpToolName('', 'mcp__playwright__browser_click')).toEqual({serverName: 'playwright', toolName: 'browser_click'});
+        expect(adaptTranscriptEntry({
+            type      : 'tool_use',
+            tool_name : 'playwright_browser_click',
+            parameters: {ref: 'e1'}
+        }).toolCalls).toEqual([{serverName: 'playwright', toolName: 'browser_click', input: {ref: 'e1'}}]);
+        expect(adaptTranscriptEntry({
+            type      : 'tool_use',
+            tool_name : 'mcp_playwright_browser_click',
+            parameters: {ref: 'e2'}
+        }).toolCalls).toEqual([{serverName: 'playwright', toolName: 'browser_click', input: {ref: 'e2'}}]);
+
+        // Verify resolveArmFrameworkVersion resolves build arms from arms/<arm>/package.json and rejects unknown/prototype keys
+        expect(resolveArmFrameworkVersion('arm-a-react-ag-grid-mcp', ROOT_DIR)).toBe('ag-grid-community@36.2.0');
+        expect(resolveArmFrameworkVersion('arm-b-neo-kb-only', ROOT_DIR)).toBe('neo.mjs@14.1.0');
+        expect(resolveArmFrameworkVersion('arm-c-neo-kb-neural-link', ROOT_DIR)).toBe('neo.mjs@14.1.0');
+        expect(resolveArmFrameworkVersion('arm-z-unknown', ROOT_DIR)).toBeNull();
+        expect(resolveArmFrameworkVersion('constructor', ROOT_DIR)).toBeNull();
+
+        // Operate arms against ROOT_DIR resolve exact installed version when node_modules is present, else declared dependency
+        for (const arm of OPERATE_ARMS) {
+            const {dir, frameworkPackage} = APPS[ARM_DECLARATIONS[arm].stack],
+                  appDir                  = path.join(ROOT_DIR, dir),
+                  installedPkgPath        = path.join(appDir, 'node_modules', ...frameworkPackage.split('/'), 'package.json'),
+                  expectedVersion         = fs.existsSync(installedPkgPath)
+                      ? fs.readJsonSync(installedPkgPath).version
+                      : fs.readJsonSync(path.join(appDir, 'package.json')).dependencies[frameworkPackage],
+                  expectedEngine          = `${frameworkPackage}@${expectedVersion}`,
+                  opTelemetry             = parseTranscriptTelemetry('', {arm}),
+                  opManifest              = buildRunManifest({
+                      telemetry: opTelemetry,
+                      task     : OPERATE_TASK,
+                      run      : 1,
+                      runs     : 1,
+                      startedAt: new Date('2026-12-26T10:00:00.000Z'),
+                      endedAt  : new Date('2026-12-26T10:00:01.000Z'),
+                      rootDir  : ROOT_DIR
+                  });
+            expect(resolveArmFrameworkVersion(arm, ROOT_DIR), arm).toBe(expectedEngine);
+            expect(opTelemetry.versions.frameworkVersion, arm).toBe(expectedEngine);
+            expect(opManifest.engine, arm).toBe(expectedEngine);
+        }
+
         // Verify adaptTranscriptEntry splits mcp__<server>__<tool> into serverName + toolName directly
         const adaptedLine = adaptTranscriptEntry({
             type   : 'assistant',
@@ -712,6 +762,90 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(markdown).toContain('neo.mjs@14.1.0');
         expect(markdown).toContain('150000');
         expect(markdown).toContain('N/A');
+    });
+
+    test('resolveArmFrameworkVersion records exact installed framework versions for operate runs and falls back to declared ranges before install', async () => {
+        const tempRoot = path.join(os.tmpdir(), `neo-agent-bench-engine-ver-${Date.now()}`),
+              manifestOptions = rootDir => ({
+                  task     : OPERATE_TASK,
+                  run      : 1,
+                  runs     : 1,
+                  startedAt: new Date('2026-12-26T10:00:00.000Z'),
+                  endedAt  : new Date('2026-12-26T10:00:01.000Z'),
+                  rootDir
+              });
+
+        try {
+            // 1. Pre-install app directories (no node_modules): fall back to declared versions in apps/*/package.json
+            const preInstallRoot = path.join(tempRoot, 'pre-install');
+            await fs.outputJson(path.join(preInstallRoot, APPS.neo.dir, 'package.json'), {dependencies: {'neo.mjs': '14.2.0'}});
+            await fs.outputJson(path.join(preInstallRoot, APPS.react.dir, 'package.json'), {dependencies: {react: '^19.1.1'}});
+            await fs.outputJson(path.join(preInstallRoot, APPS.angular.dir, 'package.json'), {dependencies: {'@angular/core': '^19.2.0'}});
+
+            for (const [arm, expected] of [
+                ['operate-neo-neural-link', 'neo.mjs@14.2.0'],
+                ['operate-neo-dom',         'neo.mjs@14.2.0'],
+                ['operate-react-dom',       'react@^19.1.1'],
+                ['operate-angular-dom',     '@angular/core@^19.2.0']
+            ]) {
+                const telemetry = parseTranscriptTelemetry('', {arm, rootDir: preInstallRoot}),
+                      manifest  = buildRunManifest({telemetry, ...manifestOptions(preInstallRoot)});
+                expect(resolveArmFrameworkVersion(arm, preInstallRoot), arm).toBe(expected);
+                expect(telemetry.versions.frameworkVersion, arm).toBe(expected);
+                expect(manifest.engine, arm).toBe(expected);
+            }
+
+            // 2. Two distinct installed Angular versions (19.2.14 vs 19.2.15) both satisfying ^19.2.0 produce distinct exact engine values (directly and when staged)
+            for (const installedVer of ['19.2.14', '19.2.15']) {
+                const rootDir   = path.join(tempRoot, `angular-${installedVer}`),
+                      stageRoot = path.join(tempRoot, `angular-${installedVer}-staged`),
+                      appDir    = path.join(rootDir, APPS.angular.dir);
+
+                await fs.outputJson(path.join(appDir, 'package.json'), {dependencies: {'@angular/core': '^19.2.0'}});
+                await fs.outputJson(path.join(appDir, 'node_modules/@angular/core/package.json'), {name: '@angular/core', version: installedVer});
+
+                expect(await isInstalledFrameworkStale(appDir, '@angular/core')).toBe(false);
+                await stageApp('angular', {rootDir, stageRoot});
+
+                for (const dir of [rootDir, stageRoot]) {
+                    const telemetry = parseTranscriptTelemetry('', {arm: 'operate-angular-dom', rootDir: dir}),
+                          manifest  = buildRunManifest({telemetry, ...manifestOptions(dir)});
+                    expect(resolveArmFrameworkVersion('operate-angular-dom', dir)).toBe(`@angular/core@${installedVer}`);
+                    expect(telemetry.versions.frameworkVersion).toBe(`@angular/core@${installedVer}`);
+                    expect(manifest.engine).toBe(`@angular/core@${installedVer}`);
+                }
+            }
+
+            // 3. Two distinct installed React versions (19.1.1 vs 19.1.2) both satisfying ^19.1.1 produce distinct exact engine values (directly and when staged)
+            for (const installedVer of ['19.1.1', '19.1.2']) {
+                const rootDir   = path.join(tempRoot, `react-${installedVer}`),
+                      stageRoot = path.join(tempRoot, `react-${installedVer}-staged`),
+                      appDir    = path.join(rootDir, APPS.react.dir);
+
+                await fs.outputJson(path.join(appDir, 'package.json'), {dependencies: {react: '^19.1.1'}});
+                await fs.outputJson(path.join(appDir, 'node_modules/react/package.json'), {name: 'react', version: installedVer});
+
+                expect(await isInstalledFrameworkStale(appDir, 'react')).toBe(false);
+                await stageApp('react', {rootDir, stageRoot});
+
+                for (const dir of [rootDir, stageRoot]) {
+                    const telemetry = parseTranscriptTelemetry('', {arm: 'operate-react-dom', rootDir: dir}),
+                          manifest  = buildRunManifest({telemetry, ...manifestOptions(dir)});
+                    expect(resolveArmFrameworkVersion('operate-react-dom', dir)).toBe(`react@${installedVer}`);
+                    expect(telemetry.versions.frameworkVersion).toBe(`react@${installedVer}`);
+                    expect(manifest.engine).toBe(`react@${installedVer}`);
+                }
+            }
+
+            // 4. Corrupt installed package.json falls back cleanly to the declared dependency
+            const corruptRoot = path.join(tempRoot, 'corrupt-installed'),
+                  corruptDir  = path.join(corruptRoot, APPS.angular.dir);
+            await fs.outputJson(path.join(corruptDir, 'package.json'), {dependencies: {'@angular/core': '^19.2.0'}});
+            await fs.outputFile(path.join(corruptDir, 'node_modules/@angular/core/package.json'), '{not-valid-json');
+            expect(resolveArmFrameworkVersion('operate-angular-dom', corruptRoot)).toBe('@angular/core@^19.2.0');
+        } finally {
+            await fs.remove(tempRoot);
+        }
     });
 
     test('verify.spec.mjs fails on starter shell, no-op-sort, and counter-only-filter mutations, and passes against a compliant 100k multi-window server', async () => {
@@ -1051,6 +1185,9 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 NEO_PLANE_DATA_ROOT   : '/private/plane',
                 NEO_NL_PORT           : '8081',
                 AGY_ACCOUNT                 : 'work',
+                ANTIGRAVITY_AGENT           : '1',
+                ANTIGRAVITY_CLI_ALIAS       : 'agy',
+                ANTIGRAVITY_EDITOR_APP_ROOT : '/Applications/Antigravity.app',
                 GEMINI_CLI_IDE_SERVER       : '12345',
                 SANDBOX_ENV                 : 'GEMINI_CLI_SYSTEM_SETTINGS_PATH=/host/sys.json,NEO_NL_PORT=9999',
                 SANDBOX_MOUNTS              : '/host/gemini:/home/node/.gemini:ro',

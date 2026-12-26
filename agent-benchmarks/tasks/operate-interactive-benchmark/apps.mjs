@@ -12,39 +12,43 @@ const execFileAsync = promisify(execFile);
  *
  * - `dir`: the app folder, relative to the repository root
  * - `path`: the app page on the dev server's origin
+ * - `frameworkPackage`: the primary framework dependency in `package.json`, used for staleness checks and engine version resolution
  * - `install`: the `npm` command that installs its dependencies; the Neo app has no committed lockfile, so it uses `install`
  * - `built`: a file its build leaves behind, for an app that does not run without one (`npm run build-all -- -l no`)
  * - `link`: top-level entries a staged copy links to the original, as they are heavy and never written to
  * - `skip`: top-level entries a staged copy leaves out, build caches the copy starts empty
  * - `serve`: the `npm` arguments that start its dev server (`{port}` is replaced). Every dev server listens on 127.0.0.1
  *   and none of them opens a browser.
- * @type {Readonly<Object<String, {dir: String, path: String, install: String, built?: String, link: ReadonlyArray<String>, skip: ReadonlyArray<String>, serve: ReadonlyArray<String>}>>}
+ * @type {Readonly<Object<String, {dir: String, path: String, frameworkPackage: String, install: String, built?: String, link: ReadonlyArray<String>, skip: ReadonlyArray<String>, serve: ReadonlyArray<String>}>>}
  */
 export const APPS = Object.freeze({
     neo: Object.freeze({
-        dir    : 'apps/interactive-benchmark-neo',
-        path   : '/apps/benchmarks/index.html',
-        install: 'install',
-        built  : 'resources/theme-map.json',
-        link   : Object.freeze(['node_modules', 'dist']),
-        skip   : Object.freeze([]),
-        serve  : Object.freeze(['run', 'server-start:headless', '--', '--port', '{port}', '--host', '127.0.0.1'])
+        dir             : 'apps/interactive-benchmark-neo',
+        path            : '/apps/benchmarks/index.html',
+        frameworkPackage: 'neo.mjs',
+        install         : 'install',
+        built           : 'resources/theme-map.json',
+        link            : Object.freeze(['node_modules', 'dist']),
+        skip            : Object.freeze([]),
+        serve           : Object.freeze(['run', 'server-start:headless', '--', '--port', '{port}', '--host', '127.0.0.1'])
     }),
     react: Object.freeze({
-        dir    : 'apps/interactive-benchmark-react',
-        path   : '/',
-        install: 'ci',
-        link   : Object.freeze(['node_modules']),
-        skip   : Object.freeze(['.vite']),
-        serve  : Object.freeze(['run', 'dev', '--', '--port', '{port}', '--strictPort', '--host', '127.0.0.1'])
+        dir             : 'apps/interactive-benchmark-react',
+        path            : '/',
+        frameworkPackage: 'react',
+        install         : 'ci',
+        link            : Object.freeze(['node_modules']),
+        skip            : Object.freeze(['.vite']),
+        serve           : Object.freeze(['run', 'dev', '--', '--port', '{port}', '--strictPort', '--host', '127.0.0.1'])
     }),
     angular: Object.freeze({
-        dir    : 'apps/interactive-benchmark-angular',
-        path   : '/',
-        install: 'ci',
-        link   : Object.freeze(['node_modules']),
-        skip   : Object.freeze(['.angular']),
-        serve  : Object.freeze(['run', 'start', '--', '--port', '{port}', '--host', '127.0.0.1'])
+        dir             : 'apps/interactive-benchmark-angular',
+        path            : '/',
+        frameworkPackage: '@angular/core',
+        install         : 'ci',
+        link            : Object.freeze(['node_modules']),
+        skip            : Object.freeze(['.angular']),
+        serve           : Object.freeze(['run', 'start', '--', '--port', '{port}', '--host', '127.0.0.1'])
     })
 });
 
@@ -55,23 +59,135 @@ export const APPS = Object.freeze({
 const VIEWPORT = Object.freeze({width: 1280, height: 800});
 
 /**
- * @summary Installs an app's dependencies and builds the Neo app when they are missing.
+ * @summary Checks whether an installed semver string satisfies a plain, caret (`^`), or tilde (`~`) version specifier.
+ * @param {String} installed The `version` from `node_modules/<pkg>/package.json`
+ * @param {String} declared The dependency specifier from `package.json`
+ * @returns {Boolean} `true` when `installed` satisfies `declared`, or when `declared` is not a plain/caret/tilde semver
+ */
+function satisfiesVersionSpecifier(installed, declared) {
+    const trimmed = String(declared || '').trim();
+    if (!trimmed) {
+        return true;
+    }
+
+    const match = trimmed.match(/^([=^~]?)(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+    if (!match) {
+        return true;
+    }
+
+    const [, prefix, dMajStr, dMinStr, dPatStr, dPre] = match,
+          instMatch = String(installed || '').trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+
+    if (!instMatch) {
+        return false;
+    }
+
+    const [, iMajStr, iMinStr, iPatStr, iPre] = instMatch,
+          dMaj = Number(dMajStr), dMin = Number(dMinStr), dPat = Number(dPatStr),
+          iMaj = Number(iMajStr), iMin = Number(iMinStr), iPat = Number(iPatStr);
+
+    if (!prefix || prefix === '=') {
+        return iMaj === dMaj && iMin === dMin && iPat === dPat && (iPre || '') === (dPre || '');
+    }
+
+    if (iPre) {
+        return iMaj === dMaj && iMin === dMin && iPat === dPat && Boolean(dPre) && iPre === dPre;
+    }
+
+    if (prefix === '~') {
+        return iMaj === dMaj && iMin === dMin && iPat >= dPat;
+    }
+
+    if (dMaj > 0) {
+        return iMaj === dMaj && (iMin > dMin || (iMin === dMin && iPat >= dPat));
+    }
+    if (dMin > 0) {
+        return iMaj === 0 && iMin === dMin && iPat >= dPat;
+    }
+    return iMaj === 0 && iMin === 0 && iPat === dPat;
+}
+
+/**
+ * @summary Checks whether `cwd`'s installed `frameworkPackage` in `node_modules` is missing or stale relative to `cwd/package.json`.
+ * @param {String} cwd The app directory containing `package.json` and `node_modules`
+ * @param {String} frameworkPackage The primary framework package name (e.g. `'neo.mjs'`, `'react'`, `'@angular/core'`)
+ * @returns {Promise<Boolean>} `true` when `node_modules/<frameworkPackage>/package.json` is missing, unreadable, or does not satisfy the declared version
+ */
+export async function isInstalledFrameworkStale(cwd, frameworkPackage) {
+    const installedPkgPath = path.join(cwd, 'node_modules', ...frameworkPackage.split('/'), 'package.json');
+    if (!await fs.pathExists(installedPkgPath)) {
+        return true;
+    }
+
+    let installedPkg, appPkg;
+    try {
+        [installedPkg, appPkg] = await Promise.all([
+            fs.readJson(installedPkgPath),
+            fs.readJson(path.join(cwd, 'package.json'))
+        ]);
+    } catch {
+        return true;
+    }
+
+    if (typeof installedPkg?.version !== 'string' || !installedPkg.version) {
+        return true;
+    }
+
+    const declared = appPkg?.dependencies?.[frameworkPackage] ?? appPkg?.devDependencies?.[frameworkPackage];
+    if (!declared) {
+        return false;
+    }
+
+    return !satisfiesVersionSpecifier(installedPkg.version, declared);
+}
+
+const BUILD_INCOMPLETE_MARKER = path.join('node_modules', '.neo-prepare-build-incomplete');
+
+/**
+ * @summary Installs an app's dependencies when `node_modules` is missing or its primary framework package is stale
+ * relative to `package.json`, and builds an app that declares `built` when its build artifact is missing, after a
+ * reinstall, or when a prior build did not finish. Removes any stale `built` marker before reinstall and tracks
+ * in-progress builds with a gitignored marker inside `node_modules` (cleared only after `build-all` succeeds) so
+ * even a failure or abrupt termination after `build-themes` writes `resources/theme-map.json` forces a full rebuild
+ * on the next `prepareApp` call.
  * @param {String} stack `neo`, `react` or `angular`
  * @param {Object} options
  * @param {String} options.rootDir The repository root
+ * @param {Function} [options.runCommand=execFileAsync] Optional command runner seam for unit testing
  * @returns {Promise<void>}
  */
-export async function prepareApp(stack, {rootDir}) {
-    const {dir, install, built} = APPS[stack],
-          cwd = path.join(rootDir, dir),
-          npm = (...args) => execFileAsync('npm', args, {cwd, maxBuffer: 64 * 1024 * 1024});
+export async function prepareApp(stack, {rootDir, runCommand = execFileAsync}) {
+    const {dir, install, built, frameworkPackage} = APPS[stack],
+          cwd              = path.join(rootDir, dir),
+          builtPath        = built ? path.join(cwd, built) : null,
+          incompleteMarker = built ? path.join(cwd, BUILD_INCOMPLETE_MARKER) : null,
+          npm              = (...args) => runCommand('npm', args, {cwd, maxBuffer: 64 * 1024 * 1024});
 
-    if (!await fs.pathExists(path.join(cwd, 'node_modules'))) {
+    const needsInstall = !await fs.pathExists(path.join(cwd, 'node_modules')) ||
+        (frameworkPackage ? await isInstalledFrameworkStale(cwd, frameworkPackage) : false);
+
+    if (needsInstall) {
+        if (builtPath) {
+            await fs.remove(builtPath);
+        }
         await npm(install, '--no-audit', '--no-fund');
     }
 
-    if (built && !await fs.pathExists(path.join(cwd, built))) {
-        await npm('run', 'build-all', '--', '-l', 'no');
+    const needsBuild = Boolean(builtPath) && (
+        needsInstall ||
+        !await fs.pathExists(builtPath) ||
+        await fs.pathExists(incompleteMarker)
+    );
+
+    if (needsBuild) {
+        await fs.outputFile(incompleteMarker, '');
+        try {
+            await npm('run', 'build-all', '--', '-l', 'no');
+        } catch (error) {
+            await fs.remove(builtPath);
+            throw error;
+        }
+        await fs.remove(incompleteMarker);
     }
 }
 
