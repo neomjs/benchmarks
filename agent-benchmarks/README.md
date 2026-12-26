@@ -168,3 +168,16 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
 An app whose dependencies are missing is installed first (`npm ci`, `npm install` for the Neo app, which is also built with `npm run build-all -- -l no`); `--no-install` skips that and the arm's own `npm install`. `npm run test:operate-task` runs the three apps, the checker and the scripted operator, and the runner over the four arms with it.
 
 > **Dev-Server Bind Interface:** The React (Vite) and Angular dev servers are started with `--host 127.0.0.1` so they bind loopback only. Neo's `fileServer.mjs` in `neo.mjs@14.3.0` has no `--host` flag and listens on all interfaces (`0.0.0.0`/`::`), restricting requests via `Host`-header allowlisting to `localhost`, `*.localhost`, or IP literals.
+
+### Held-Back Non-Neo Stack Majors
+
+Same-major pins across the non-Neo arms were refreshed alongside `neo.mjs@14.3.0` (`#38`). The packages below remain held back from their newest npm majors for the documented reasons (no published numbers against the Angular operate arm go out until `#40` lands):
+
+| Package (Surface) | Version Used | Newest Version | Reason | Checked |
+|---|---|---|---|---|
+| `ag-grid-community` / `ag-grid-react` (`arm-a-react-ag-grid-mcp`) | `36.3.0` | `37.0.0` | `npx -y ag-mcp` caps `list_versions` at `36.3.0` and returns `isError: true` on `37.0.0`. | 2026-12-26 |
+| `vite` (`arm-a-react-ag-grid-mcp`, `apps/interactive-benchmark-react`) | `7.3.8` / `^7.3.8` | `8.4.6` | Breaking Rolldown major (`@vitejs/plugin-react` / build config migration outside `#38`). | 2026-12-26 |
+| `@tanstack/react-table` (`apps/interactive-benchmark-react`) | `^8.21.3` | `9.3.8` | Breaking major removes the `useReactTable` export used by `apps/interactive-benchmark-react`. | 2026-12-26 |
+| `@angular/core` / `@angular/*` & `@angular/cli` (`apps/interactive-benchmark-angular`) | `^19.2.25` / `^19.2.27` | `22.3.4` / `22.3.2` | Requires TypeScript 6.0 (`>=6.0 <6.1`) and standalone/zoneless migration across the app; tracked in `#40`. | 2026-12-26 |
+| `ag-grid-angular` / `ag-grid-community` (`apps/interactive-benchmark-angular`) | `^34.3.1` | `37.0.0` | `ag-grid-angular@36+` requires `@angular/core >=20` (`37.0.0` requires `>=21`) plus JS theming and `.ag-grid-viewport` selector updates; moves with Angular in `#40`. | 2026-12-26 |
+| `typescript` (`apps/interactive-benchmark-angular`) | `~5.7.2` | `7.1.2` | Angular 19 caps TypeScript at `<5.8`; moves to `~6.0.3` (Angular 22's peer range `>=6.0 <6.1`) in `#40`. | 2026-12-26 |
