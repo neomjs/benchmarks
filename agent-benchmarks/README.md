@@ -10,9 +10,9 @@ All three arms receive the **exact same task specification** ([`tasks/grid-100k-
 
 | Arm | Directory | Stack | Docs / Skills Surface | MCP Servers (`mcpServers` in `ARM_DECLARATIONS`) | Purpose in Ablation |
 |---|---|---|---|---|---|
-| **Arm A** | [`arms/arm-a-react-ag-grid-mcp`](./arms/arm-a-react-ag-grid-mcp) | React `19.1.1` + `ag-grid-community@36.2.0` + `ag-grid-react@36.2.0` (Vite `7.1.2`) | AG Grid MCP docs & examples | `ag-mcp` (`npx -y ag-mcp`) | Baseline for mainstream React + AG Grid training priors + official vendor documentation MCP |
-| **Arm B** | [`arms/arm-b-neo-kb-only`](./arms/arm-b-neo-kb-only) | `neo.mjs@14.1.0` (`useAiClient: false`) | `.agents/skills/neo-app-authoring` (`neo-agent-skills@2.18.1`) + `node_modules/neo.mjs/{learn,examples,src}` + `https://neomjs.com/llms.txt` | None (`mcpServers: {}`) | Isolates Neo.mjs engine authoring with static documentation and skills only (no live runtime MCP bridge) |
-| **Arm C** | [`arms/arm-c-neo-kb-neural-link`](./arms/arm-c-neo-kb-neural-link) | `neo.mjs@14.1.0` (`useAiClient: "development"`) | Same static docs & skills as Arm B (`neo-app-authoring` + `neural-link` skill) | `neural-link` (`npx -y neo-neural-link`) | Isolates the verification-loop and token reduction gained by adding live multi-window runtime inspection via the Neural Link (`npx neo-app` default) |
+| **Arm A** | [`arms/arm-a-react-ag-grid-mcp`](./arms/arm-a-react-ag-grid-mcp) | React `19.3.1` + `ag-grid-community@36.3.0` + `ag-grid-react@36.3.0` (Vite `7.3.8`) | AG Grid MCP docs & examples | `ag-mcp` (`npx -y ag-mcp`) | Baseline for mainstream React + AG Grid training priors + official vendor documentation MCP |
+| **Arm B** | [`arms/arm-b-neo-kb-only`](./arms/arm-b-neo-kb-only) | `neo.mjs@14.3.0` (`useAiClient: false`) | `.agents/skills/neo-app-authoring` (`neo-agent-skills@2.34.2`) + `node_modules/neo.mjs/{learn,examples,src}` + `https://neomjs.com/llms.txt` | None (`mcpServers: {}`) | Isolates Neo.mjs engine authoring with static documentation and skills only (no live runtime MCP bridge) |
+| **Arm C** | [`arms/arm-c-neo-kb-neural-link`](./arms/arm-c-neo-kb-neural-link) | `neo.mjs@14.3.0` (`useAiClient: "development"`) | Same static docs & skills as Arm B (`neo-app-authoring` + `neural-link` skill) | `neural-link` (`npx -y neo-neural-link`) | Isolates the verification-loop and token reduction gained by adding live multi-window runtime inspection via the Neural Link (`npx neo-app` default) |
 
 Each arm is declared once, in `ARM_DECLARATIONS` of [`runner/runAgentBenchmark.mjs`](./runner/runAgentBenchmark.mjs): its task, MCP servers, dev-server port and start script (or the stack of the app it operates), Neural Link bridge, and transcript flag. Every arm-specific behaviour of the runner derives from that entry, and so does the harness MCP configuration: staging generates `.mcp.json` (Claude Code), `.codex/config.toml` (Codex CLI) and `.gemini/settings.json` (Gemini CLI) from the declared servers, so no arm folder commits them. A task's prompt, agent prompt, and acceptance suite (or checker) are declared once in `TASK_DECLARATIONS`. Adding an arm is one `ARM_DECLARATIONS` entry plus its starter workspace folder. The three arms above build an app; four more arms operate one, see [section 4](#4-the-operate-task-operate-interactive-benchmark).
 
@@ -166,3 +166,18 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
 ```
 
 An app whose dependencies are missing is installed first (`npm ci`, `npm install` for the Neo app, which is also built with `npm run build-all -- -l no`); `--no-install` skips that and the arm's own `npm install`. `npm run test:operate-task` runs the three apps, the checker and the scripted operator, and the runner over the four arms with it.
+
+> **Dev-Server Bind Interface:** The React (Vite) and Angular dev servers are started with `--host 127.0.0.1` so they bind loopback only. Neo's `fileServer.mjs` in `neo.mjs@14.3.0` has no `--host` flag and listens on all interfaces (`0.0.0.0`/`::`), restricting requests via `Host`-header allowlisting to `localhost`, `*.localhost`, or IP literals.
+
+### Held-Back Non-Neo Stack Majors
+
+Same-major pins across the non-Neo arms were refreshed alongside `neo.mjs@14.3.0` (`#38`). The packages below remain held back from their newest npm majors for the documented reasons (no published numbers against the Angular operate arm go out until `#40` lands):
+
+| Package (Surface) | Version Used | Newest Version | Reason | Checked |
+|---|---|---|---|---|
+| `ag-grid-community` / `ag-grid-react` (`arm-a-react-ag-grid-mcp`) | `36.3.0` | `37.0.0` | `npx -y ag-mcp` caps `list_versions` at `36.3.0` and returns `isError: true` on `37.0.0`. | 2026-12-26 |
+| `vite` (`arm-a-react-ag-grid-mcp`, `apps/interactive-benchmark-react`) | `7.3.8` / `^7.3.8` | `8.4.6` | Breaking Rolldown major (`@vitejs/plugin-react` / build config migration outside `#38`). | 2026-12-26 |
+| `@tanstack/react-table` (`apps/interactive-benchmark-react`) | `^8.21.3` | `9.3.8` | Breaking major removes the `useReactTable` export used by `apps/interactive-benchmark-react`. | 2026-12-26 |
+| `@angular/core` / `@angular/*` & `@angular/cli` (`apps/interactive-benchmark-angular`) | `^19.2.25` / `^19.2.27` | `22.3.4` / `22.3.2` | Requires TypeScript 6.0 (`>=6.0 <6.1`) and standalone/zoneless migration across the app; tracked in `#40`. | 2026-12-26 |
+| `ag-grid-angular` / `ag-grid-community` (`apps/interactive-benchmark-angular`) | `^34.3.1` | `37.0.0` | `ag-grid-angular@36+` requires `@angular/core >=20` (`37.0.0` requires `>=21`) plus JS theming and `.ag-grid-viewport` selector updates; moves with Angular in `#40`. | 2026-12-26 |
+| `typescript` (`apps/interactive-benchmark-angular`) | `~5.7.2` | `7.1.2` | Angular 19 caps TypeScript at `<5.8`; moves to `~6.0.3` (Angular 22's peer range `>=6.0 <6.1`) in `#40`. | 2026-12-26 |

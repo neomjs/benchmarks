@@ -284,10 +284,28 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
         const armBPkg = await fs.readJson(path.join(armBDir, 'package.json')),
               armCPkg = await fs.readJson(path.join(armCDir, 'package.json'));
-        expect(armBPkg.dependencies['neo.mjs']).toBe('14.1.0');
-        expect(armCPkg.dependencies['neo.mjs']).toBe('14.1.0');
-        expect(armBPkg.devDependencies['neo-agent-skills']).toBe('2.18.1');
-        expect(armCPkg.devDependencies['neo-agent-skills']).toBe('2.18.1');
+        expect(armBPkg.dependencies['neo.mjs']).toBe('14.3.0');
+        expect(armCPkg.dependencies['neo.mjs']).toBe('14.3.0');
+        expect(armBPkg.devDependencies['neo-agent-skills']).toBe('2.34.2');
+        expect(armCPkg.devDependencies['neo-agent-skills']).toBe('2.34.2');
+
+        // Arm B and Arm C package.json parity: deep-equal except `name`, no nested `npm i` in postinstall, no webpack-dev-server
+        const {name: armBName, ...armBManifest} = armBPkg,
+              {name: armCName, ...armCManifest} = armCPkg;
+        expect(armBName).toBe('arm-b-neo-kb-only');
+        expect(armCName).toBe('arm-c-neo-kb-neural-link');
+        expect(armBManifest).toEqual(armCManifest);
+
+        for (const [label, pkg] of [['arm-b', armBPkg], ['arm-c', armCPkg]]) {
+            expect(pkg.scripts.postinstall, `${label} postinstall must not run nested npm install`).not.toMatch(/npm\s+(?:i|install)\b/);
+            expect(pkg.scripts.postinstall, `${label} postinstall`).toBe('npm run bundle-parse5 && npm run bundle-marked');
+            expect(pkg.dependencies?.['webpack-dev-server'], `${label} dependencies`).toBeUndefined();
+            expect(pkg.devDependencies?.['webpack-dev-server'], `${label} devDependencies`).toBeUndefined();
+            expect(pkg.neo?.buildTools?.['webpack-dev-server'], `${label} neo.buildTools`).toBeUndefined();
+        }
+        expect(await fs.readFile(path.join(armBDir, 'buildScripts/addBuildTools.mjs'), 'utf8')).toBe(
+            await fs.readFile(path.join(armCDir, 'buildScripts/addBuildTools.mjs'), 'utf8')
+        );
 
         const armAPkg = await fs.readJson(path.join(armADir, 'package.json'));
         for (const ver of [...Object.values(armAPkg.dependencies), ...Object.values(armAPkg.devDependencies)]) {
@@ -515,9 +533,9 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         }).toolCalls).toEqual([{serverName: 'playwright', toolName: 'browser_click', input: {ref: 'e2'}}]);
 
         // Verify resolveArmFrameworkVersion resolves build arms from arms/<arm>/package.json and rejects unknown/prototype keys
-        expect(resolveArmFrameworkVersion('arm-a-react-ag-grid-mcp', ROOT_DIR)).toBe('ag-grid-community@36.2.0');
-        expect(resolveArmFrameworkVersion('arm-b-neo-kb-only', ROOT_DIR)).toBe('neo.mjs@14.1.0');
-        expect(resolveArmFrameworkVersion('arm-c-neo-kb-neural-link', ROOT_DIR)).toBe('neo.mjs@14.1.0');
+        expect(resolveArmFrameworkVersion('arm-a-react-ag-grid-mcp', ROOT_DIR)).toBe('ag-grid-community@36.3.0');
+        expect(resolveArmFrameworkVersion('arm-b-neo-kb-only', ROOT_DIR)).toBe('neo.mjs@14.3.0');
+        expect(resolveArmFrameworkVersion('arm-c-neo-kb-neural-link', ROOT_DIR)).toBe('neo.mjs@14.3.0');
         expect(resolveArmFrameworkVersion('arm-z-unknown', ROOT_DIR)).toBeNull();
         expect(resolveArmFrameworkVersion('constructor', ROOT_DIR)).toBeNull();
 
@@ -679,7 +697,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             resolvedModel    : 'claude-opus-4-7',
             turns            : null,
             costUsd          : null,
-            versions         : {harnessVersion: '2.1.12', frameworkVersion: 'neo.mjs@14.1.0'},
+            versions         : {harnessVersion: '2.1.12', frameworkVersion: 'neo.mjs@14.3.0'},
             pass             : true,
             timeToGreenMs    : 150000,
             sessionDurationMs: null,
@@ -738,7 +756,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             resolvedModel    : 'gpt-5.4',
             turns            : null,
             costUsd          : null,
-            versions         : {harnessVersion: '0.48.0', frameworkVersion: 'ag-grid-community@36.2.0'},
+            versions         : {harnessVersion: '0.48.0', frameworkVersion: 'ag-grid-community@36.3.0'},
             pass             : false,
             timeToGreenMs    : null,
             sessionDurationMs: null,
@@ -759,7 +777,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(report.arms).toHaveLength(2);
         expect(markdown).toContain('claude-code');
         expect(markdown).toContain('claude-opus-4-7');
-        expect(markdown).toContain('neo.mjs@14.1.0');
+        expect(markdown).toContain('neo.mjs@14.3.0');
         expect(markdown).toContain('150000');
         expect(markdown).toContain('N/A');
     });
@@ -1624,7 +1642,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             resolvedModel    : 'gemini-3.1-pro-preview',
             turns            : null,
             costUsd          : null,
-            versions         : {harnessVersion: '0.38.1', frameworkVersion: 'neo.mjs@14.1.0'},
+            versions         : {harnessVersion: '0.38.1', frameworkVersion: 'neo.mjs@14.3.0'},
             pass             : true,
             timeToGreenMs    : 35000,
             sessionDurationMs: 40000,
@@ -1962,7 +1980,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             expect(liveRes.telemetry.model).toBe('gemini-3.1-pro-preview');
             expect(liveRes.telemetry.versions).toEqual({
                 harnessVersion  : '0.38.1',
-                frameworkVersion: 'neo.mjs@14.1.0'
+                frameworkVersion: 'neo.mjs@14.3.0'
             });
             expect(liveRes.telemetry.totalTokens).toEqual({
                 inputTokens : 1000,
@@ -2609,9 +2627,9 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 intMcpRes.telemetry,
                 taskFailRes.telemetry
             ]));
-            expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.2.0` | LAUNCH_FAILURE |');
-            expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.2.0` | FAIL |');
-            expect(combinedMd).toContain('| `arm-b-neo-kb-only` | `codex` | `gpt-5.4` | `neo.mjs@14.1.0` | FAIL |');
+            expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.3.0` | LAUNCH_FAILURE |');
+            expect(combinedMd).toContain('| `arm-a-react-ag-grid-mcp` | `codex` | `unknown` | `ag-grid-community@36.3.0` | FAIL |');
+            expect(combinedMd).toContain('| `arm-b-neo-kb-only` | `codex` | `gpt-5.4` | `neo.mjs@14.3.0` | FAIL |');
 
             // Host `~/.codex` and `~/.gemini` profiles remained completely untouched across all runs
             expect(await fs.readFile(path.join(hostCodexDir, 'config.toml'), 'utf8')).toBe(hostConfigContent);
@@ -2679,8 +2697,8 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                     harnessVersion: '2.1.119',
                     requestedModel: 'opus',
                     model         : 'claude-opus-5-5',
-                    engine        : 'neo.mjs@14.1.0',
-                    skills        : 'neo-agent-skills@2.18.1',
+                    engine        : 'neo.mjs@14.3.0',
+                    skills        : 'neo-agent-skills@2.34.2',
                     comparable    : false,
                     exit          : {code: 0, signal: null, timedOut: false},
                     turns         : 7,

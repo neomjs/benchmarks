@@ -17,8 +17,9 @@ const execFileAsync = promisify(execFile);
  * - `built`: a file its build leaves behind, for an app that does not run without one (`npm run build-all -- -l no`)
  * - `link`: top-level entries a staged copy links to the original, as they are heavy and never written to
  * - `skip`: top-level entries a staged copy leaves out, build caches the copy starts empty
- * - `serve`: the `npm` arguments that start its dev server (`{port}` is replaced). Every dev server listens on 127.0.0.1
- *   and none of them opens a browser.
+ * - `serve`: the `npm` arguments that start its dev server (`{port}` is replaced). React (Vite) and Angular bind loopback
+ *   `127.0.0.1` via `--host 127.0.0.1`; Neo's `fileServer.mjs` (`neo.mjs@14.3.0`) has no `--host` flag and listens on all
+ *   interfaces (`0.0.0.0`/`::`) while allowlisting `Host` headers on `localhost`, `*.localhost`, or IP literals. None of them opens a browser.
  * @type {Readonly<Object<String, {dir: String, path: String, frameworkPackage: String, install: String, built?: String, link: ReadonlyArray<String>, skip: ReadonlyArray<String>, serve: ReadonlyArray<String>}>>}
  */
 export const APPS = Object.freeze({
@@ -30,7 +31,7 @@ export const APPS = Object.freeze({
         built           : 'resources/theme-map.json',
         link            : Object.freeze(['node_modules', 'dist']),
         skip            : Object.freeze([]),
-        serve           : Object.freeze(['run', 'server-start:headless', '--', '--port', '{port}', '--host', '127.0.0.1'])
+        serve           : Object.freeze(['run', 'server-start:headless', '--', '--port', '{port}'])
     }),
     react: Object.freeze({
         dir             : 'apps/interactive-benchmark-react',

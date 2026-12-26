@@ -28,7 +28,8 @@ import {FIXED_TARGETS_QUERY, JOURNAL_ATTRIBUTE, OPERATIONS, STACKS}             
  *     npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs
  *
  * An app that is not installed is installed first (`npm ci`, `npm install` for the Neo app) and the Neo app is built
- * (`npm run build-all -- -l no`), as `npm run setup` does; the dev servers listen on free ports of 127.0.0.1.
+ * (`npm run build-all -- -l no`), as `npm run setup` does; React and Angular bind free ports on 127.0.0.1, while Neo's
+ * `fileServer.mjs` binds a free port on all interfaces with `Host`-header allowlisting (`localhost`, `*.localhost`, or IP literals).
  */
 
 const execFileAsync = promisify(execFile),
@@ -423,6 +424,18 @@ test.describe('operate-interactive-benchmark: the runner serves, opens and score
             expect(serve.join(' '), stack).not.toContain('--open');
         }
         expect(APPS.neo.serve).toContain('server-start:headless');
+        expect(APPS.neo.serve, 'Neo fileServer.mjs rejects --host').not.toContain('--host');
+        expect(APPS.react.serve).toEqual(expect.arrayContaining(['--host', '127.0.0.1']));
+        expect(APPS.angular.serve).toEqual(expect.arrayContaining(['--host', '127.0.0.1']));
+
+        const neoAppPkg = await fs.readJson(path.join(ROOT_DIR, APPS.neo.dir, 'package.json'));
+        expect(neoAppPkg.dependencies['neo.mjs']).toBe('14.3.0');
+        expect(neoAppPkg.scripts['server-start']).toContain('fileServer.mjs');
+        expect(neoAppPkg.scripts['server-start:headless']).toContain('fileServer.mjs');
+        expect(neoAppPkg.scripts['server-start:headless']).toContain('--no-open');
+        expect(neoAppPkg.scripts.postinstall).toBe('npm run bundle-parse5 && npm run bundle-marked');
+        expect(neoAppPkg.devDependencies?.['webpack-dev-server']).toBeUndefined();
+        expect(await fs.pathExists(path.join(ROOT_DIR, APPS.neo.dir, 'buildScripts/webpack/webpack.server.config.mjs'))).toBe(false);
 
         await fs.ensureDir(tempRoot);
         await fs.writeFile(probePath, probe, 'utf8');
