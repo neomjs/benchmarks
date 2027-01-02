@@ -21,9 +21,12 @@ import {
     findFrameworkVersionMismatches,
     formatReceiptMarkdown,
     frameActivityMetrics,
+    isTruthyEnv,
     measureFrameActivityInBrowser,
     measureJankInBrowser,
     measureMainThreadProbeInBrowser,
+    parsePositiveIntEnv,
+    parsePositiveNumberEnv,
     writeReceipt
 } from './receipt-writer.mjs';
 import {
@@ -695,6 +698,128 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {minPairs: 0}}), RangeError);
         assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {requireWarmup: 'yes'}}), TypeError);
         assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {maxLoad: 0}}), RangeError);
+    });
+
+    it('exports shared env-parsing helpers for positive ints, positive numbers, and truthy flags', () => {
+        assert.equal(parsePositiveIntEnv(undefined, 5, 'PAIRS'), 5);
+        assert.equal(parsePositiveIntEnv('', 5, 'PAIRS'), 5);
+        assert.equal(parsePositiveIntEnv('  3  ', 5, 'PAIRS'), 3);
+        assert.throws(() => parsePositiveIntEnv('0', 5, 'PAIRS'), RangeError);
+        assert.throws(() => parsePositiveIntEnv('-2', 5, 'PAIRS'), RangeError);
+        assert.throws(() => parsePositiveIntEnv('1.5', 5, 'PAIRS'), RangeError);
+        assert.throws(() => parsePositiveIntEnv('abc', 5, 'PAIRS'), RangeError);
+
+        assert.equal(parsePositiveNumberEnv(undefined, 4, 'MAX_LOAD'), 4);
+        assert.equal(parsePositiveNumberEnv('   ', 4, 'MAX_LOAD'), 4);
+        assert.equal(parsePositiveNumberEnv('2.5', 4, 'MAX_LOAD'), 2.5);
+        assert.throws(() => parsePositiveNumberEnv('0', 4, 'MAX_LOAD'), RangeError);
+        assert.throws(() => parsePositiveNumberEnv('-1', 4, 'MAX_LOAD'), RangeError);
+        assert.throws(() => parsePositiveNumberEnv('Infinity', 4, 'MAX_LOAD'), RangeError);
+        assert.throws(() => parsePositiveNumberEnv('NaN', 4, 'MAX_LOAD'), RangeError);
+
+        assert.equal(isTruthyEnv('1'), true);
+        assert.equal(isTruthyEnv('true'), true);
+        assert.equal(isTruthyEnv(' TRUE '), true);
+        assert.equal(isTruthyEnv('Yes'), true);
+        assert.equal(isTruthyEnv('0'), false);
+        assert.equal(isTruthyEnv('false'), false);
+        assert.equal(isTruthyEnv('no'), false);
+        assert.equal(isTruthyEnv(''), false);
+        assert.equal(isTruthyEnv(undefined), false);
+    });
+});
+
+describe('tests/utils/browser-test-helpers.mjs installAfterPaintStampInBrowser', () => {
+    it('stamps after current frame when called inside rAF/microtask (inFrame === true) and after next rAF otherwise (inFrame === false)', async () => {
+        const queuedFrames     = [];
+        const queuedMicrotasks = [];
+        const queuedTasks      = [];
+        let nowMs              = 100;
+        let nextFrameId        = 1;
+
+        class MockMessageChannel {
+            constructor() {
+                this.port1 = {onmessage: null, closed: false, close() { this.closed = true; }};
+                this.port2 = {
+                    closed: false,
+                    close() { this.closed = true; },
+                    postMessage: payload => {
+                        queuedTasks.push(() => {
+                            nowMs += 1.5;
+                            this.port1.onmessage?.({data: payload});
+                        });
+                    }
+                };
+            }
+        }
+
+        const mockWin = {
+            MessageChannel       : MockMessageChannel,
+            performance          : {timeOrigin: 1000, now: () => nowMs},
+            queueMicrotask       : fn => queuedMicrotasks.push(fn),
+            requestAnimationFrame: cb => {
+                const id = nextFrameId++;
+                queuedFrames.push({id, cb});
+                return id;
+            }
+        };
+
+        assert.throws(
+            () => browserHelpers.installAfterPaintStampInBrowser({}),
+            TypeError
+        );
+
+        assert.equal(browserHelpers.installAfterPaintStampInBrowser(mockWin), true);
+        // Re-running is idempotent and does not double-wrap requestAnimationFrame
+        const wrappedRaf = mockWin.requestAnimationFrame;
+        assert.equal(browserHelpers.installAfterPaintStampInBrowser(mockWin), true);
+        assert.equal(mockWin.requestAnimationFrame, wrappedRaf);
+        assert.equal(mockWin.isInAnimationFrame(), false);
+
+        // Path 1: inFrame === false (task-driven DOM commit such as React) -> schedules 1 rAF then MessageChannel
+        const outsidePromise = mockWin.stampAfterPaint(1100);
+        assert.equal(queuedFrames.length, 1, 'outside rAF must wait for the upcoming animation frame');
+        assert.equal(queuedTasks.length, 0, 'MessageChannel must not fire before the animation frame runs');
+
+        nowMs += 16;
+        queuedFrames.shift().cb(nowMs);
+        assert.equal(queuedTasks.length, 1, 'animation frame schedules post-paint MessageChannel task');
+        queuedTasks.shift()();
+
+        const outsideResult = await outsidePromise;
+        assert.equal(outsideResult.wasInFrame, false);
+        assert.equal(outsideResult.domValidEpochMs, 1100);
+        assert.equal(outsideResult.paintEpochMs, 1117.5);
+
+        // Path 2: inFrame === true (DOM commit inside rAF + trailing MutationObserver microtask such as Neo)
+        let insidePromise = null;
+        mockWin.requestAnimationFrame(() => {
+            assert.equal(mockWin.isInAnimationFrame(), true);
+            // Simulate a MutationObserver microtask queued during DOM mutation BEFORE the rAF callback returns
+            mockWin.queueMicrotask(() => {
+                assert.equal(mockWin.isInAnimationFrame(), true);
+                insidePromise = mockWin.stampAfterPaint(1000 + nowMs);
+            });
+        });
+
+        assert.equal(queuedFrames.length, 1);
+        nowMs += 16;
+        queuedFrames.shift().cb(nowMs);
+
+        // Drain microtasks in FIFO order: MutationObserver runs before inFrame resets to false
+        while (queuedMicrotasks.length > 0) {
+            queuedMicrotasks.shift()();
+        }
+
+        assert.equal(mockWin.isInAnimationFrame(), false, 'inFrame resets after trailing microtask drains');
+        assert.equal(queuedFrames.length, 0, 'inside rAF must NOT schedule an extra +16ms animation frame');
+        assert.equal(queuedTasks.length, 1, 'inside rAF queues post-paint MessageChannel task directly for current frame');
+
+        queuedTasks.shift()();
+        const insideResult = await insidePromise;
+        assert.equal(insideResult.wasInFrame, true);
+        assert.equal(insideResult.domValidEpochMs, 1133.5);
+        assert.equal(insideResult.paintEpochMs, 1135);
     });
 });
 

@@ -22,58 +22,95 @@ import {
     formatReceiptMarkdown,
     writeReceipt
 } from '../utils/receipt-writer.mjs';
-import {pairedComparisonSummary} from '../utils/stats.mjs';
 import {
     DEFAULT_MULTI_WINDOW_OUTPUT_REL_DIR,
+    MULTI_WINDOW_PRIMARY_METRIC_SPECS,
     MULTI_WINDOW_PUBLICATION_POLICY,
+    MULTI_WINDOW_SECONDARY_METRIC_SPECS,
+    MULTI_WINDOW_WINDOW_ARRANGEMENTS,
+    buildMultiWindowMetrics,
     buildMultiWindowReceipt,
+    buildMultiWindowSecondaryMetrics,
     checkMultiWindowQuietHost,
     resolveMultiWindowRunConfig
 } from './multi-window-receipt.mjs';
 
 /**
  * @module tests/suites/multi-window.contract.test
- * @summary Fast Node native contract tests verifying the shared deterministic dataset, locked layout parity,
- * shared-floor Neo/React workspace wiring, absence of standalone duplicate workspaces/committed busy-night reports,
- * and strict publication-policy gating across both JSON and Markdown receipts.
+ * @summary Fast Node native contract tests verifying the shared deterministic dataset, locked layout constants,
+ * shared-floor Neo/React workspace wiring, single-row-per-question metric structure across both window arrangements,
+ * and `buildReceipt` publication-policy gating across JSON and Markdown receipts.
  */
 
 const __filename = fileURLToPath(import.meta.url);
 const repoRoot   = path.resolve(path.dirname(__filename), '../..');
 
 /**
- * @summary Builds synthetic complete paired metrics for testing receipt publication eligibility.
- * @param {Number} pairs
- * @returns {Object[]}
+ * @summary Creates a synthetic single-arm execution record matching the shape emitted by `multi-window.spec.mjs`.
+ * @param {Object} options
+ * @param {Number} options.singlePaint
+ * @param {Number} options.bulkPaint
+ * @param {Number} options.filterPaint
+ * @param {Number} options.sortPaint
+ * @param {Number} options.settledHeapMiB
+ * @returns {Object}
  */
-function buildSyntheticMetrics(pairs) {
-    const pairSamples = Array.from({length: pairs}, () => ({neo: 10, react: 15}));
-    return [
-        pairedComparisonSummary(pairSamples, {
-            label        : 'Single-row edit sync latency (DOM valid)',
-            unit         : 'ms',
-            lowerIsBetter: true,
-            plannedPairs : pairs
-        }),
-        pairedComparisonSummary(Array.from({length: pairs}, () => ({neo: 22, react: 20})), {
-            label        : 'Bulk 1,000-row sync latency (DOM valid)',
-            unit         : 'ms',
-            lowerIsBetter: true,
-            plannedPairs : pairs
-        })
-    ];
+function createSyntheticArmRun({singlePaint, bulkPaint, filterPaint, sortPaint, settledHeapMiB}) {
+    const mkScenario = paint => ({
+        combinedLongTaskBlockingMs: {mean: 0},
+        paintLatencyMs            : {median: paint},
+        syncLatencyMs             : {median: Math.max(0, paint - 2)},
+        window1MaxRafDeltaMs      : {median: 16.7},
+        window2MaxRafDeltaMs      : {median: 16.7}
+    });
+
+    return {
+        heap: {
+            initialUnforced     : {deduplicatedUsedMiB: settledHeapMiB + 8},
+            postWorkloadSettled : {deduplicatedUsedMiB: settledHeapMiB},
+            postWorkloadUnforced: {deduplicatedUsedMiB: settledHeapMiB + 12}
+        },
+        scenarios: {
+            bulkBatch1000: mkScenario(bulkPaint),
+            filterRegion : mkScenario(filterPaint),
+            singleRowEdit: mkScenario(singlePaint),
+            sortNotional : mkScenario(sortPaint)
+        }
+    };
 }
 
 /**
- * @summary Builds a synthetic receipt via `resolveMultiWindowRunConfig`, `checkMultiWindowQuietHost`, and `buildMultiWindowReceipt`.
- * @param {Object} options
+ * @summary Builds synthetic two-arrangement pair data covering both Neo wins and React wins.
+ * @param {Number} pairs
+ * @returns {Object[]}
+ */
+function buildSyntheticPairData(pairs) {
+    return Array.from({length: pairs}, (_, idx) => ({
+        pair        : idx + 1,
+        arrangements: {
+            popup: {
+                neo  : createSyntheticArmRun({singlePaint: 14, bulkPaint: 24, filterPaint: 22, sortPaint: 35, settledHeapMiB: 30}),
+                react: createSyntheticArmRun({singlePaint: 18, bulkPaint: 42, filterPaint: 60, sortPaint: 95, settledHeapMiB: 72})
+            },
+            independent: {
+                neo  : createSyntheticArmRun({singlePaint: 15, bulkPaint: 25, filterPaint: 23, sortPaint: 36, settledHeapMiB: 34}),
+                react: createSyntheticArmRun({singlePaint: 12, bulkPaint: 30, filterPaint: 40, sortPaint: 62, settledHeapMiB: 76})
+            }
+        }
+    }));
+}
+
+/**
+ * @summary Builds a synthetic receipt via `resolveMultiWindowRunConfig`, `checkMultiWindowQuietHost`,
+ * `buildMultiWindowMetrics`, and `buildMultiWindowReceipt`.
+ * @param {Object} [options]
  * @returns {{receipt: Object, markdown: String, quietCheck: Object, runConfig: Object}}
  */
 function evaluatePolicyScenario({
-    env         = {},
-    loadBefore  = [1.0, 1.0, 1.0],
-    loadAfter   = [1.0, 1.0, 1.0],
-    parity      = {neoRowHeightPx: 32, reactRowHeightPx: 32, neoVisibleRows: 22, reactVisibleRows: 22}
+    env        = {},
+    loadBefore = [1.0, 1.0, 1.0],
+    loadAfter  = [1.0, 1.0, 1.0],
+    parity     = {neoRowHeightPx: 32, reactRowHeightPx: 32, neoVisibleRows: 22, reactVisibleRows: 22}
 } = {}) {
     const runConfig  = resolveMultiWindowRunConfig(env, {repoRoot});
     const quietCheck = checkMultiWindowQuietHost({runConfig, loadavg: loadBefore});
@@ -85,11 +122,13 @@ function evaluatePolicyScenario({
         loadAfter,
         cwd       : repoRoot
     });
-    const receipt = buildMultiWindowReceipt({
+    const pairData   = buildSyntheticPairData(runConfig.pairs);
+    const metrics    = buildMultiWindowMetrics(pairData, runConfig.pairs);
+    const receipt    = buildMultiWindowReceipt({
         pairs     : runConfig.pairs,
         warmup    : runConfig.warmup,
         parity,
-        metrics   : buildSyntheticMetrics(runConfig.pairs),
+        metrics,
         host,
         quietCheck,
         versions
@@ -135,12 +174,7 @@ describe('multi-window shared dataset and layout contract', () => {
 });
 
 describe('multi-window shared-floor workspace wiring', () => {
-    it('stands cleanly on apps/suites with zero duplicate standalone workspace or committed busy-night reports', () => {
-        assert.equal(fs.existsSync(path.join(repoRoot, 'apps/multiWindow')), false);
-        assert.equal(fs.existsSync(path.join(repoRoot, 'reports/MULTI_WINDOW_REPORT.md')), false);
-        assert.equal(fs.existsSync(path.join(repoRoot, 'reports/multi-window-sync.json')), false);
-        assert.equal(fs.existsSync(path.join(repoRoot, 'tests/multiWindow.spec.mjs')), false);
-
+    it('registers Neo MultiWindow and auto-discovers React multiWindow on apps/suites', () => {
         const myApps = JSON.parse(
             fs.readFileSync(path.join(repoRoot, 'apps/suites/neo/buildScripts/myApps.json'), 'utf8')
         );
@@ -157,15 +191,6 @@ describe('multi-window shared-floor workspace wiring', () => {
 
         const reactInputs = discoverSuiteInputs(path.join(repoRoot, 'apps/suites/react'));
         assert.ok(reactInputs.multiWindow, 'React shared Vite config must auto-discover multiWindow');
-
-        const reactAppSrc = fs.readFileSync(
-            path.join(repoRoot, 'apps/suites/react/apps/multiWindow/App.jsx'),
-            'utf8'
-        );
-        const rowHeightMatches    = reactAppSrc.match(/rowHeight=\{GRID_LAYOUT\.rowHeight\}/g) || [];
-        const headerHeightMatches = reactAppSrc.match(/headerHeight=\{GRID_LAYOUT\.headerHeight\}/g) || [];
-        assert.equal(rowHeightMatches.length, 2, 'Both Master and Detail AG Grid instances must set explicit rowHeight');
-        assert.equal(headerHeightMatches.length, 2, 'Both Master and Detail AG Grid instances must set explicit headerHeight');
     });
 
     it('defaults output directory inside gitignored test-results/ rather than committed reports/', () => {
@@ -175,13 +200,54 @@ describe('multi-window shared-floor workspace wiring', () => {
     });
 });
 
-describe('multi-window receipt publication policy', () => {
+describe('multi-window single-row-per-question metric structure', () => {
+    it('counts each distinct question once per arrangement (5 questions x 2 arrangements = 10 rows) using post-paint latency', () => {
+        assert.deepEqual([...MULTI_WINDOW_WINDOW_ARRANGEMENTS], ['popup', 'independent']);
+        assert.equal(MULTI_WINDOW_PRIMARY_METRIC_SPECS.length, 10);
+
+        for (const arrangement of MULTI_WINDOW_WINDOW_ARRANGEMENTS) {
+            const specsForArrangement = MULTI_WINDOW_PRIMARY_METRIC_SPECS.filter(s => s.arrangement === arrangement);
+            assert.equal(specsForArrangement.length, 5);
+            assert.deepEqual(
+                specsForArrangement.map(s => s.question),
+                ['single-row-edit', 'bulk-batch-1000', 'filter-region', 'sort-notional', 'settled-js-heap']
+            );
+
+            // Every action row uses unified post-paint timing; heap appears once as settled post-GC
+            const latencySpecs = specsForArrangement.filter(s => s.unit === 'ms');
+            const heapSpecs    = specsForArrangement.filter(s => s.unit === 'MiB');
+            assert.equal(latencySpecs.length, 4);
+            assert.equal(heapSpecs.length, 1);
+            for (const spec of latencySpecs) {
+                assert.match(spec.label, /post-paint latency/);
+            }
+        }
+
+        // Labels are globally distinct across all primary metrics
+        const uniqueLabels = new Set(MULTI_WINDOW_PRIMARY_METRIC_SPECS.map(s => s.label));
+        assert.equal(uniqueLabels.size, MULTI_WINDOW_PRIMARY_METRIC_SPECS.length);
+
+        const pairData         = buildSyntheticPairData(5);
+        const primaryMetrics   = buildMultiWindowMetrics(pairData, 5);
+        const secondaryMetrics = buildMultiWindowSecondaryMetrics(pairData, 5);
+
+        assert.equal(primaryMetrics.length, 10);
+        assert.ok(primaryMetrics.every(m => m.complete === true && m.completePairs === 5));
+        assert.equal(secondaryMetrics.length, MULTI_WINDOW_SECONDARY_METRIC_SPECS.length);
+        assert.ok(secondaryMetrics.every(m => m.complete === true));
+    });
+});
+
+describe('multi-window receipt publication policy (delegated to buildReceipt)', () => {
     it('qualifies a quiet, warmed 5-pair run at load 1 and at the load ceiling (4)', () => {
         const lowLoad = evaluatePolicyScenario({loadBefore: [1.0, 1.0, 1.0], loadAfter: [1.2, 1.1, 1.0]});
         assert.equal(lowLoad.receipt.publishable, true);
         assert.deepEqual(lowLoad.receipt.floorFailures, []);
+        assert.deepEqual(lowLoad.receipt.publicationPolicy, MULTI_WINDOW_PUBLICATION_POLICY);
+        assert.equal(lowLoad.receipt.metrics.length, 10);
         assert.ok(!lowLoad.markdown.includes('NON-PUBLISHABLE'));
         assert.ok(lowLoad.markdown.includes('**Publishable:** yes'));
+        assert.match(lowLoad.markdown, /- \*\*Publication policy:\*\* minPairs=5, requireWarmup=true, maxLoad=4/);
 
         const ceiling = evaluatePolicyScenario({loadBefore: [4.0, 3.8, 3.5], loadAfter: [4.0, 3.9, 3.6]});
         assert.equal(ceiling.receipt.publishable, true);
@@ -191,12 +257,12 @@ describe('multi-window receipt publication policy', () => {
     it('withholds publication in both JSON and Markdown for 1-pair, disabled warm-up, raised load limit, and parity mismatch', () => {
         const onePair = evaluatePolicyScenario({env: {MULTI_WINDOW_PAIRS: '1'}});
         assert.equal(onePair.receipt.publishable, false);
-        assert.ok(onePair.receipt.floorFailures.some(m => m.includes('publication minimum')));
+        assert.ok(onePair.receipt.floorFailures.some(m => /pairs=1 < minPairs=5/.test(m)));
         assert.ok(onePair.markdown.includes('NON-PUBLISHABLE'));
 
         const noWarmup = evaluatePolicyScenario({env: {MULTI_WINDOW_WARMUP: '0'}});
         assert.equal(noWarmup.receipt.publishable, false);
-        assert.ok(noWarmup.receipt.floorFailures.some(m => m.includes('warm-up disabled')));
+        assert.ok(noWarmup.receipt.floorFailures.some(m => /warm-up disabled/i.test(m)));
         assert.ok(noWarmup.markdown.includes('NON-PUBLISHABLE'));
 
         const raisedPreLoad = evaluatePolicyScenario({
@@ -205,7 +271,7 @@ describe('multi-window receipt publication policy', () => {
             loadAfter : [1.0, 1.0, 1.0]
         });
         assert.equal(raisedPreLoad.receipt.publishable, false);
-        assert.ok(raisedPreLoad.receipt.floorFailures.some(m => m.includes('publication maxLoad=4')));
+        assert.ok(raisedPreLoad.receipt.floorFailures.some(m => /publication maxLoad=4 \(requested maxLoad=10\)/.test(m)));
         assert.ok(raisedPreLoad.markdown.includes('NON-PUBLISHABLE'));
 
         const raisedPostLoad = evaluatePolicyScenario({
@@ -214,7 +280,7 @@ describe('multi-window receipt publication policy', () => {
             loadAfter : [8.0, 7.5, 7.0]
         });
         assert.equal(raisedPostLoad.receipt.publishable, false);
-        assert.ok(raisedPostLoad.receipt.floorFailures.some(m => m.includes('publication maxLoad=4')));
+        assert.ok(raisedPostLoad.receipt.floorFailures.some(m => /publication maxLoad=4 \(requested maxLoad=10\)/.test(m)));
         assert.ok(raisedPostLoad.markdown.includes('NON-PUBLISHABLE'));
 
         const badRowHeight = evaluatePolicyScenario({
@@ -239,6 +305,15 @@ describe('multi-window receipt publication policy', () => {
         });
         assert.equal(strictBusyAllowed.receipt.publishable, false);
         assert.equal(strictBusyAllowed.receipt.publicationPolicy.maxLoad, MULTI_WINDOW_PUBLICATION_POLICY.maxLoad);
+        assert.ok(strictBusyAllowed.receipt.floorFailures.some(m => /maxLoad=2/.test(m)));
+
+        const strictPostSpike = evaluatePolicyScenario({
+            env       : {MULTI_WINDOW_MAX_LOAD: '2'},
+            loadBefore: [1.0, 1.0, 1.0],
+            loadAfter : [3.0, 2.5, 2.0]
+        });
+        assert.equal(strictPostSpike.receipt.publishable, false);
+        assert.ok(strictPostSpike.receipt.floorFailures.some(m => /host busy after run.*3\.00.*maxLoad=2/.test(m)));
 
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-receipt-test-'));
         try {

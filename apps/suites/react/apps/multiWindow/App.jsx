@@ -168,6 +168,13 @@ function MasterWindow() {
     const nextRev = ++singleRevisionRef.current;
     const revisionTag = `single:${nextRev}`;
     const patch = createSingleRowEdit(nextRev);
+
+    channelRef.current?.postMessage({
+      type: 'row-deltas',
+      revisionTag,
+      patches: [patch]
+    });
+
     const updatedRows = applyPatchesToLocalStore(
       rowsRef.current,
       rowMapRef.current,
@@ -179,17 +186,19 @@ function MasterWindow() {
     setMasterRevision(revisionTag);
 
     gridApiRef.current?.applyTransaction({ update: updatedRows });
-    channelRef.current?.postMessage({
-      type: 'row-deltas',
-      revisionTag,
-      patches: [patch]
-    });
   }, []);
 
   const handleBulkUpdate = useCallback(() => {
     const nextRev = ++bulkRevisionRef.current;
     const revisionTag = `bulk:${nextRev}`;
     const patches = createBulkBatchEdits(bulkBatchSize, nextRev, 1);
+
+    channelRef.current?.postMessage({
+      type: 'row-deltas',
+      revisionTag,
+      patches
+    });
+
     const updatedRows = applyPatchesToLocalStore(
       rowsRef.current,
       rowMapRef.current,
@@ -201,32 +210,30 @@ function MasterWindow() {
     setMasterRevision(revisionTag);
 
     gridApiRef.current?.applyTransaction({ update: updatedRows });
-    channelRef.current?.postMessage({
-      type: 'row-deltas',
-      revisionTag,
-      patches
-    });
   }, []);
 
   const handleFilterRegion = useCallback((region) => {
     activeRegionRef.current = region;
-    gridApiRef.current?.setFilterModel(createRegionFilterModel(region));
-    setMasterRowCount(computeSummary(rowsRef.current, region).rowCount);
     channelRef.current?.postMessage({
       type: 'filter-change',
       region
     });
+
+    const api = gridApiRef.current;
+    api?.setFilterModel(createRegionFilterModel(region));
+    setMasterRowCount(api ? api.getDisplayedRowCount() : rowsRef.current.length);
   }, []);
 
   const handleSortMode = useCallback((sortMode) => {
     activeSortRef.current = sortMode;
-    gridApiRef.current?.applyColumnState({
-      state: createSortColumnState(sortMode),
-      defaultState: { sort: null }
-    });
     channelRef.current?.postMessage({
       type: 'sort-change',
       sortMode
+    });
+
+    gridApiRef.current?.applyColumnState({
+      state: createSortColumnState(sortMode),
+      defaultState: { sort: null }
     });
   }, []);
 
@@ -367,6 +374,10 @@ function DetailWindow() {
         applySyncMessage(event.data);
       }
     };
+
+    if (gridApiRef.current) {
+      channel.postMessage({ type: 'sync-request' });
+    }
 
     return () => {
       channel.close();

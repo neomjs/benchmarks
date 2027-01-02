@@ -3,14 +3,17 @@ import path from 'node:path';
 import {
     assertQuietHost,
     buildReceipt,
-    DEFAULT_MAX_LOAD
+    DEFAULT_MAX_LOAD,
+    isTruthyEnv,
+    parsePositiveIntEnv,
+    parsePositiveNumberEnv
 } from '../utils/receipt-writer.mjs';
+import {pairedComparisonSummary} from '../utils/stats.mjs';
 
 /**
  * @module tests/suites/multi-window-receipt
- * @summary Run-configuration parser, fixed publication policy, and receipt builder for the
- * Multi-Window Shared-State Sync benchmark suite. Keeps exploratory environment overrides usable
- * while enforcing publication conditions independently of requested run settings.
+ * @summary Run-configuration parser, fixed publication policy, single-row-per-question metric definitions,
+ * and receipt builder for the Multi-Window Shared-State Sync benchmark suite.
  */
 
 /**
@@ -26,6 +29,19 @@ export const DEFAULT_MULTI_WINDOW_OUTPUT_REL_DIR = path.join('test-results', 'mu
 export const DEFAULT_MULTI_WINDOW_SAMPLES_PER_ARM = 3;
 
 /**
+ * @summary Window process arrangements benchmarked symmetrically on both Neo and React.
+ * - `popup`: Window 2 opened via `window.open()` (same renderer process / shared V8 isolate).
+ * - `independent`: Window 2 opened directly by its own URL via `context.newPage()` (separate renderer process / distinct V8 isolate).
+ * @type {ReadonlyArray<'popup'|'independent'>}
+ */
+export const MULTI_WINDOW_WINDOW_ARRANGEMENTS = Object.freeze(['popup', 'independent']);
+
+const ARRANGEMENT_LABELS = Object.freeze({
+    popup      : 'popup, same-process',
+    independent: 'independent, separate-process'
+});
+
+/**
  * @summary Fixed publication conditions for the Multi-Window Shared-State Sync comparison:
  * at least 5 alternating pairs, warm-up enabled, and 1-minute host load average <= 4
  * (while preserving any stricter requested host limit via `Math.min(requestedMaxLoad, maxLoad)`).
@@ -38,47 +54,186 @@ export const MULTI_WINDOW_PUBLICATION_POLICY = Object.freeze({
 });
 
 /**
- * @summary Parses a positive integer environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
+ * @summary Primary receipt metric specifications — exactly one row per distinct benchmark question
+ * (four unified post-paint sync actions + one settled post-GC isolate-deduplicated JS heap metric)
+ * for each of the two measured window process arrangements (`popup` and `independent`).
+ * Secondary diagnostics belong in `multi-window-details.json`, never in the primary win/loss table.
+ * @type {ReadonlyArray<Object>}
  */
-function parsePositiveIntEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        throw new RangeError(`${name} must be a positive integer, got "${raw}".`);
-    }
-    return parsed;
+export const MULTI_WINDOW_PRIMARY_METRIC_SPECS = Object.freeze(
+    MULTI_WINDOW_WINDOW_ARRANGEMENTS.flatMap(arrangement => {
+        const suffix = ARRANGEMENT_LABELS[arrangement];
+        return [
+            Object.freeze({
+                arrangement,
+                question     : 'single-row-edit',
+                label        : `Single-row edit post-paint latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.singleRowEdit.paintLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                question     : 'bulk-batch-1000',
+                label        : `Bulk 1,000-row post-paint latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.bulkBatch1000.paintLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                question     : 'filter-region',
+                label        : `Filter (ALL -> EMEA) post-paint latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.filterRegion.paintLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                question     : 'sort-notional',
+                label        : `Sort (id:ASC -> notional:DESC) post-paint latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.sortNotional.paintLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                question     : 'settled-js-heap',
+                label        : `Settled post-GC JS heap (${suffix})`,
+                unit         : 'MiB',
+                lowerIsBetter: true,
+                extract      : run => run.heap.postWorkloadSettled.deduplicatedUsedMiB
+            })
+        ];
+    })
+);
+
+/**
+ * @summary Secondary diagnostic metric specifications recorded only in `multi-window-details.json`
+ * (DOM-valid sub-timings, Long Task blocking, per-window RAF deltas, and unforced heap checkpoints).
+ * @type {ReadonlyArray<Object>}
+ */
+export const MULTI_WINDOW_SECONDARY_METRIC_SPECS = Object.freeze(
+    MULTI_WINDOW_WINDOW_ARRANGEMENTS.flatMap(arrangement => {
+        const suffix = ARRANGEMENT_LABELS[arrangement];
+        return [
+            Object.freeze({
+                arrangement,
+                label        : `Single-row edit DOM-valid latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.singleRowEdit.syncLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Bulk 1,000-row DOM-valid latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.bulkBatch1000.syncLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Bulk 1,000-row combined Long Task blocking (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.bulkBatch1000.combinedLongTaskBlockingMs.mean
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Filter (ALL -> EMEA) DOM-valid latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.filterRegion.syncLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Sort (id:ASC -> notional:DESC) DOM-valid latency (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.sortNotional.syncLatencyMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Sort combined Long Task blocking (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.sortNotional.combinedLongTaskBlockingMs.mean
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Sort Window 1 max RAF delta (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.sortNotional.window1MaxRafDeltaMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Sort Window 2 max RAF delta (${suffix})`,
+                unit         : 'ms',
+                lowerIsBetter: true,
+                extract      : run => run.scenarios.sortNotional.window2MaxRafDeltaMs.median
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Initial unforced JS heap (${suffix})`,
+                unit         : 'MiB',
+                lowerIsBetter: true,
+                extract      : run => run.heap.initialUnforced.deduplicatedUsedMiB
+            }),
+            Object.freeze({
+                arrangement,
+                label        : `Post-workload unforced JS heap (${suffix})`,
+                unit         : 'MiB',
+                lowerIsBetter: true,
+                extract      : run => run.heap.postWorkloadUnforced.deduplicatedUsedMiB
+            })
+        ];
+    })
+);
+
+/**
+ * @summary Builds paired comparison summaries for a list of metric specs over structured multi-arrangement pair data.
+ * @param {Object[]} pairData
+ * @param {Number} plannedPairs
+ * @param {ReadonlyArray<Object>} specs
+ * @returns {Object[]}
+ */
+function buildMetricsFromSpecs(pairData, plannedPairs, specs) {
+    return specs.map(spec => pairedComparisonSummary(
+        pairData.map(pair => {
+            const bucket = pair?.arrangements?.[spec.arrangement];
+            return {
+                neo  : bucket?.neo ? spec.extract(bucket.neo) : null,
+                react: bucket?.react ? spec.extract(bucket.react) : null
+            };
+        }),
+        {
+            label        : spec.label,
+            unit         : spec.unit,
+            lowerIsBetter: spec.lowerIsBetter,
+            plannedPairs
+        }
+    ));
 }
 
 /**
- * @summary Parses a positive finite numeric environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
+ * @summary Builds the primary receipt metric rows (one row per distinct question per window arrangement).
+ * @param {Object[]} pairData
+ * @param {Number} plannedPairs
+ * @returns {Object[]}
  */
-function parsePositiveNumberEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new RangeError(`${name} must be a positive finite number, got "${raw}".`);
-    }
-    return parsed;
+export function buildMultiWindowMetrics(pairData, plannedPairs) {
+    return buildMetricsFromSpecs(pairData, plannedPairs, MULTI_WINDOW_PRIMARY_METRIC_SPECS);
 }
 
 /**
- * @summary Formats a 1m/5m/15m load-average tuple for floor-failure messages.
- * @param {Number[]|null|undefined} loadavg
- * @returns {String}
+ * @summary Builds the secondary diagnostic metric rows stored exclusively in `multi-window-details.json`.
+ * @param {Object[]} pairData
+ * @param {Number} plannedPairs
+ * @returns {Object[]}
  */
-function formatLoadAvg(loadavg) {
-    if (!Array.isArray(loadavg) || loadavg.length === 0) {
-        return '—';
-    }
-    return loadavg.map(value => (typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—')).join(' / ');
+export function buildMultiWindowSecondaryMetrics(pairData, plannedPairs) {
+    return buildMetricsFromSpecs(pairData, plannedPairs, MULTI_WINDOW_SECONDARY_METRIC_SPECS);
 }
 
 /**
@@ -102,8 +257,7 @@ export function resolveMultiWindowRunConfig(env = process.env, {repoRoot = proce
     const warmupRaw     = env.MULTI_WINDOW_WARMUP?.trim().toLowerCase();
     const warmup        = warmupRaw === undefined || warmupRaw === '' ? true : !['0', 'false', 'no'].includes(warmupRaw);
     const maxLoad       = parsePositiveNumberEnv(env.MULTI_WINDOW_MAX_LOAD, MULTI_WINDOW_PUBLICATION_POLICY.maxLoad, 'MULTI_WINDOW_MAX_LOAD');
-    const busyRaw       = env.MULTI_WINDOW_ALLOW_BUSY_HOST?.trim().toLowerCase();
-    const allowBusyHost = busyRaw === '1' || busyRaw === 'true' || busyRaw === 'yes';
+    const allowBusyHost = isTruthyEnv(env.MULTI_WINDOW_ALLOW_BUSY_HOST);
     const rawOutDir     = env.MULTI_WINDOW_OUTPUT_DIR?.trim();
     const outputDir     = rawOutDir
         ? path.resolve(repoRoot, rawOutDir)
@@ -133,10 +287,8 @@ export function checkMultiWindowQuietHost({
 }
 
 /**
- * @summary Builds a `multi-window-sync` benchmark receipt via the shared `buildReceipt` writer while always
- * enforcing `MULTI_WINDOW_PUBLICATION_POLICY` independently of the requested run settings so both JSON and
- * Markdown receipts withhold publication on exploratory overrides (fewer than 5 pairs, disabled warm-up,
- * or 1-minute host load exceeding `Math.min(requestedMaxLoad, 4)`).
+ * @summary Builds a `multi-window-sync` benchmark receipt by delegating directly to the shared `buildReceipt`
+ * writer with `publicationPolicy: MULTI_WINDOW_PUBLICATION_POLICY`.
  * @param {Object} options
  * @param {Number} options.pairs
  * @param {Boolean} options.warmup
@@ -162,8 +314,8 @@ export function buildMultiWindowReceipt({
     notes            = [],
     generatedAt
 }) {
-    const baseReceipt = buildReceipt({
-        suite           : 'multi-window-sync',
+    return buildReceipt({
+        suite            : 'multi-window-sync',
         pairs,
         warmup,
         parity,
@@ -173,57 +325,7 @@ export function buildMultiWindowReceipt({
         versions,
         observedVersions,
         notes,
-        generatedAt
+        generatedAt,
+        publicationPolicy: MULTI_WINDOW_PUBLICATION_POLICY
     });
-
-    const policyFailures   = [];
-    const requestedMaxLoad = typeof quietCheck?.maxLoad === 'number' && Number.isFinite(quietCheck.maxLoad) && quietCheck.maxLoad > 0
-        ? quietCheck.maxLoad
-        : MULTI_WINDOW_PUBLICATION_POLICY.maxLoad;
-    const effectiveMaxLoad = Math.min(requestedMaxLoad, MULTI_WINDOW_PUBLICATION_POLICY.maxLoad);
-
-    if (pairs < MULTI_WINDOW_PUBLICATION_POLICY.minPairs) {
-        policyFailures.push(
-            `planned pairs (${pairs}) below publication minimum (${MULTI_WINDOW_PUBLICATION_POLICY.minPairs})`
-        );
-    }
-
-    if (MULTI_WINDOW_PUBLICATION_POLICY.requireWarmup && !warmup) {
-        policyFailures.push('warm-up disabled (publication requires warm-up enabled)');
-    }
-
-    const alreadyFlaggedPreRunBusy = baseReceipt.floorFailures.some(msg => msg.startsWith('host busy before run'));
-    if (!alreadyFlaggedPreRunBusy) {
-        const preLoad = Array.isArray(quietCheck?.loadavg) && typeof quietCheck.loadavg[0] === 'number' && Number.isFinite(quietCheck.loadavg[0])
-            ? quietCheck.loadavg
-            : (Array.isArray(host?.loadBefore) && typeof host.loadBefore[0] === 'number' && Number.isFinite(host.loadBefore[0])
-                ? host.loadBefore
-                : null);
-
-        if (preLoad && preLoad[0] > effectiveMaxLoad) {
-            policyFailures.push(
-                `host busy before run (loadavg=${formatLoadAvg(preLoad)} > publication maxLoad=${effectiveMaxLoad})`
-            );
-        }
-    }
-
-    const alreadyFlaggedPostRunBusy = baseReceipt.floorFailures.some(msg => msg.startsWith('host busy after run'));
-    if (!alreadyFlaggedPostRunBusy) {
-        if (Array.isArray(host?.loadAfter) && typeof host.loadAfter[0] === 'number' && Number.isFinite(host.loadAfter[0])) {
-            if (host.loadAfter[0] > effectiveMaxLoad) {
-                policyFailures.push(
-                    `host busy after run (loadAfter=${formatLoadAvg(host.loadAfter)} > publication maxLoad=${effectiveMaxLoad})`
-                );
-            }
-        }
-    }
-
-    const floorFailures = [...baseReceipt.floorFailures, ...policyFailures];
-
-    return {
-        ...baseReceipt,
-        publishable      : floorFailures.length === 0,
-        floorFailures,
-        publicationPolicy: {...MULTI_WINDOW_PUBLICATION_POLICY}
-    };
 }
