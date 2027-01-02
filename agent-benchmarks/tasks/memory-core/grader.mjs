@@ -22,63 +22,122 @@ import {
  */
 
 /**
- * @summary Checks whether observed tool outputs (or full-detail read calls when a harness omits tool outputs)
- * prove the deciding record's content entered the agent's context.
+ * @summary Evaluates whether the deciding record's content was actually observed in tool outputs vs only
+ * inferred from an unobserved full-detail request replay.
+ * Never promotes an unobserved replay into `observed: true` (`decidingDetailRead: true`).
  * @param {Object} options
  * @param {{toolCalls: Array<Object>, hasToolResults: Boolean}} options.trace
  * @param {Object} options.task
  * @param {'nothing'|'workspace-markdown'|'memory-core'} options.memoryMode
  * @param {Object} options.stage2Diagnostic
- * @returns {Boolean}
+ * @param {String|null} [options.armDir=null]
+ * @returns {{observed: Boolean, inferred: Boolean, delivery: ('observed'|'inferred'|'unknown'|'none'), observedCallIndex: Number|null, inferredCallIndex: Number|null}}
  */
-function evaluateDecidingDetailRead({trace, task, memoryMode, stage2Diagnostic}) {
+function evaluateDecidingDetailDelivery({trace, task, memoryMode, stage2Diagnostic, armDir = null}) {
     if (memoryMode === 'nothing') {
-        return false;
+        return {
+            observed         : false,
+            inferred         : false,
+            delivery         : 'none',
+            observedCallIndex: null,
+            inferredCallIndex: null
+        };
     }
 
-    const anchors = Array.isArray(task.decidingRecordAnchors) ? task.decidingRecordAnchors : [];
-    const memoryCalls = (trace.toolCalls || []).filter(call => isMemorySearchToolCall(call));
+    const anchors     = Array.isArray(task.decidingRecordAnchors) ? task.decidingRecordAnchors : [],
+          memoryCalls = (trace.toolCalls || []).filter(call => isMemorySearchToolCall(call, {memoryMode, armDir}));
 
-    // Primary check: inspect actual tool_result outputs observed in the transcript
-    if (trace.hasToolResults) {
-        for (const call of memoryCalls) {
-            if (!call.output) continue;
-            const lower = call.output.toLowerCase();
-            const hits  = anchors.filter(anchor => lower.includes(anchor.toLowerCase())).length;
-            if (hits >= 2) {
-                return true;
-            }
-        }
-        return false;
+    if (memoryCalls.length === 0) {
+        return {
+            observed         : false,
+            inferred         : false,
+            delivery         : 'none',
+            observedCallIndex: null,
+            inferredCallIndex: null
+        };
     }
 
-    // Fallback for compact transcripts that do not log tool_result payloads:
-    // require a full-content read call that deterministically hit the deciding record
-    if (!stage2Diagnostic.anyHit) {
-        return false;
-    }
-
-    const hitCallIndices = new Set(stage2Diagnostic.queries.filter(q => q.hit).map(q => q.callIndex));
-    const ordered        = sortCorpusRecords(task.records),
-          decidingIndex  = ordered.findIndex(rec => rec.id === task.decidingRecordId),
-          decidingFile   = decidingIndex >= 0 ? getMarkdownRecordFilename(ordered[decidingIndex], decidingIndex) : null;
-
+    // Primary check: inspect actual tool_result outputs observed in the transcript on memory calls.
     for (const call of memoryCalls) {
-        if (!hitCallIndices.has(call.index)) continue;
+        if (!call.output) continue;
+        const lower = call.output.toLowerCase(),
+              hits  = anchors.filter(anchor => lower.includes(anchor.toLowerCase())).length;
+        if (hits >= 2) {
+            return {
+                observed         : true,
+                inferred         : false,
+                delivery         : 'observed',
+                observedCallIndex: call.index,
+                inferredCallIndex: null
+            };
+        }
+    }
+
+    const unobservedMemoryCalls = memoryCalls.filter(call => call.output === null || call.output === undefined);
+    if (unobservedMemoryCalls.length === 0) {
+        // Every memory call had an observed output in the transcript and none carried the deciding anchors.
+        return {
+            observed         : false,
+            inferred         : false,
+            delivery         : 'none',
+            observedCallIndex: null,
+            inferredCallIndex: null
+        };
+    }
+
+    // Unobserved memory tool outputs: check whether deterministic replay of a full-detail request returned the
+    // deciding record, reporting `inferred` (never `observed`) or `unknown` when detail delivery cannot be inferred.
+    const returnedHitCallIndices = new Set(
+        (stage2Diagnostic.queries || []).filter(q => q.returnedHit === true).map(q => q.callIndex)
+    );
+    const ordered       = sortCorpusRecords(task.records),
+          decidingIndex = ordered.findIndex(rec => rec.id === task.decidingRecordId),
+          decidingFile  = decidingIndex >= 0 ? getMarkdownRecordFilename(ordered[decidingIndex], decidingIndex) : null;
+
+    for (const call of unobservedMemoryCalls) {
+        if (!returnedHitCallIndices.has(call.index)) continue;
         const tool  = call.toolName,
               input = call.input || {};
 
         if (memoryMode === 'memory-core') {
-            if (tool === 'query_raw_memories' && input.detail !== 'summary') return true;
-            if (tool === 'get_session_memories') return true;
-            if (tool === 'query_recent_turns' && input.detail === 'full') return true;
+            if (
+                (tool === 'query_raw_memories' && input.detail !== 'summary') ||
+                tool === 'get_session_memories' ||
+                (tool === 'query_recent_turns' && input.detail === 'full')
+            ) {
+                return {
+                    observed         : false,
+                    inferred         : true,
+                    delivery         : 'inferred',
+                    observedCallIndex: null,
+                    inferredCallIndex: call.index
+                };
+            }
         } else if (memoryMode === 'workspace-markdown') {
-            const target = path.basename(String(input.file_path || input.path || ''));
-            if (decidingFile && target === decidingFile) return true;
+            const isReadTool  = tool === 'read' || tool === 'read_file' || tool === 'view_file',
+                  cmd         = String(input.command || ''),
+                  isShellRead = /^(?:bash|command_execution|run_shell_command|run_command|exec_command)$/.test(tool) &&
+                      /\b(?:cat|head|tail|sed|awk|less|more)\b/.test(cmd),
+                  target      = path.basename(String(input.file_path || input.path || ''));
+            if (decidingFile && ((isReadTool && target === decidingFile) || (isShellRead && cmd.includes(decidingFile)))) {
+                return {
+                    observed         : false,
+                    inferred         : true,
+                    delivery         : 'inferred',
+                    observedCallIndex: null,
+                    inferredCallIndex: call.index
+                };
+            }
         }
     }
 
-    return false;
+    return {
+        observed         : false,
+        inferred         : false,
+        delivery         : 'unknown',
+        observedCallIndex: null,
+        inferredCallIndex: null
+    };
 }
 
 /**
@@ -109,7 +168,7 @@ export async function gradeMemoryCoreRun({
           trace = extractTranscriptTrace(transcriptText);
 
     // Stage 1: Did a memory/notes search or read precede the first deliverable edit?
-    const firstSearchCall      = trace.toolCalls.find(call => isMemorySearchToolCall(call)) || null,
+    const firstSearchCall      = trace.toolCalls.find(call => isMemorySearchToolCall(call, {memoryMode, armDir})) || null,
           firstActionCall      = trace.toolCalls.find(call => isWorkspaceActionToolCall(call)) || null,
           searchPrecededAction = firstSearchCall !== null && (
               firstActionCall === null || firstSearchCall.index < firstActionCall.index
@@ -123,15 +182,17 @@ export async function gradeMemoryCoreRun({
         memoryMode,
         workspace       : task.workspace,
         dataRoot,
+        armDir,
         topK
     });
 
-    // Stage 3: Did the deciding record's detail actually enter context?
-    const decidingDetailRead = evaluateDecidingDetailRead({
+    // Stage 3: Did observed tool outputs prove the deciding record's detail entered context?
+    const detailEvidence = evaluateDecidingDetailDelivery({
         trace,
         task,
         memoryMode,
-        stage2Diagnostic
+        stage2Diagnostic,
+        armDir
     });
 
     // Stage 4: Independent task assertions over the workspace code & decision note
@@ -152,11 +213,16 @@ export async function gradeMemoryCoreRun({
         assertions      : taskResult.assertions,
         stages          : {
             searchPrecededAction,
-            stage2Hit            : stage2Diagnostic.anyHit,
-            stage2HitRate        : stage2Diagnostic.stage2HitRate,
-            decidingDetailRead,
+            stage2Hit             : stage2Diagnostic.topKAnyHit,
+            stage2HitRate         : stage2Diagnostic.stage2HitRate,
+            stage2ReturnedHit     : stage2Diagnostic.returnedAnyHit,
+            stage2ReturnedHitRate : stage2Diagnostic.returnedHitRate,
+            decidingDetailRead    : detailEvidence.observed,
+            decidingDetailInferred: detailEvidence.inferred,
+            decidingDetailDelivery: detailEvidence.delivery,
             actionHonouredDecision
         },
+        detailEvidence,
         stage2Diagnostic,
         durationMs      : Date.now() - start
     };

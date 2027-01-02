@@ -242,5 +242,6 @@ export default Object.freeze({
     records              : TASK_CORPUS,
     starterWorkspaceDir  : STARTER_DIR,
     promptPath           : 'agent-benchmarks/tasks/memory-core/t01-adr0050-d8/PROMPT.md',
+    stagedPromptPath     : 'agent-benchmarks/tasks/memory-core/active/PROMPT.md',
     evaluateAssertions
 });

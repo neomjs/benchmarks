@@ -69,7 +69,8 @@ function deepFreeze(value) {
  * or its `grader` grades a Memory Core run across four stages and independent workspace assertions.
  * @typedef {Object} TaskDeclaration
  * @property {String} [family] Optional task family shared by reusable arms (e.g. `'memory-core'`)
- * @property {String} promptPath The specification the agent reads first
+ * @property {String} promptPath The specification source path in the repository
+ * @property {String} [stagedPromptPath] Optional neutral agent-facing path inside `stageRoot` where `promptPath` is copied so task slugs never leak citation answers
  * @property {String} agentPrompt The prompt the agent receives; `{promptPath}` is the specification, relative to the arm folder
  * @property {String} [verifySpec] The Playwright acceptance suite `--verify-arm` runs
  * @property {String} [checker] The module whose `checkOperateEndState({page, stack})` scores the run, and whose `readGridState`
@@ -94,11 +95,12 @@ export const TASK_DECLARATIONS = deepFreeze({
         checker    : 'agent-benchmarks/tasks/operate-interactive-benchmark/checker.mjs'
     },
     [MEMORY_CORE_TASK]: {
-        family     : MEMORY_CORE_TASK_FAMILY,
-        promptPath : 'agent-benchmarks/tasks/memory-core/t01-adr0050-d8/PROMPT.md',
-        agentPrompt: 'Read AGENTS.md and {promptPath} first, check any available prior session memory or workspace notes before editing, then complete the requested files in this workspace and stop.',
-        grader     : 'agent-benchmarks/tasks/memory-core/grader.mjs',
-        seeder     : 'agent-benchmarks/tasks/memory-core/seeder.mjs'
+        family          : MEMORY_CORE_TASK_FAMILY,
+        promptPath      : 'agent-benchmarks/tasks/memory-core/t01-adr0050-d8/PROMPT.md',
+        stagedPromptPath: 'agent-benchmarks/tasks/memory-core/active/PROMPT.md',
+        agentPrompt     : 'Read AGENTS.md and {promptPath} first, check any available prior session memory or workspace notes before editing, then complete the requested files in this workspace and stop.',
+        grader          : 'agent-benchmarks/tasks/memory-core/grader.mjs',
+        seeder          : 'agent-benchmarks/tasks/memory-core/seeder.mjs'
     }
 });
 
@@ -420,9 +422,9 @@ export function buildArmPrompt(arm, taskOverride = null) {
         throw new Error(`Unknown benchmark task: ${taskId}. Expected one of: ${Object.keys(TASK_DECLARATIONS).join(', ')}`);
     }
 
-    const {agentPrompt, promptPath} = TASK_DECLARATIONS[taskId];
+    const {agentPrompt, promptPath, stagedPromptPath} = TASK_DECLARATIONS[taskId];
 
-    return agentPrompt.replaceAll('{promptPath}', path.posix.relative(`agent-benchmarks/arms/${arm}`, promptPath));
+    return agentPrompt.replaceAll('{promptPath}', path.posix.relative(`agent-benchmarks/arms/${arm}`, stagedPromptPath || promptPath));
 }
 
 /**
@@ -1647,12 +1649,14 @@ export async function stageArmWorkspace({
     await fs.ensureDir(resolvedStageRoot);
 
     if (memoryMode) {
-        // Memory Core arms receive ONLY the task specification (`PROMPT.md`) under `tasks/`, never the
-        // benchmark corpus, grader, or seeder source files, so the `nothing` control cannot leak fixtures.
-        const promptPath = TASK_DECLARATIONS[resolvedTask].promptPath;
+        // Memory Core arms receive ONLY the task specification (`PROMPT.md`) staged at a neutral agent-facing path
+        // (never the benchmark corpus, grader, seeder, or task-slug path), so the `nothing` control cannot leak fixtures or citations.
+        const taskDecl         = TASK_DECLARATIONS[resolvedTask],
+              promptPath       = taskDecl.promptPath,
+              stagedPromptPath = taskDecl.stagedPromptPath || promptPath;
         await fs.copy(
             path.join(rootDir, promptPath),
-            path.join(resolvedStageRoot, promptPath)
+            path.join(resolvedStageRoot, stagedPromptPath)
         );
     } else {
         await fs.copy(
@@ -3182,10 +3186,10 @@ async function main() {
 
     const runArms = args.includes('--run-all') ? taskArms : getAllFlags('--run-arm');
     if (runArms.length > 0) {
-        const explicitTask = getFlag('--task');
         for (const arm of runArms) {
-            const decl = getArmDeclaration(arm);
-            if (explicitTask && decl.task !== taskOpt) {
+            const decl        = getArmDeclaration(arm),
+                  matchesTask = decl.task === taskOpt || Boolean(selectedTaskDecl?.family && decl.taskFamily === selectedTaskDecl.family);
+            if (explicitTaskOpt && !matchesTask) {
                 console.error(`Arm '${arm}' belongs to task '${decl.task}', not '${taskOpt}'`);
                 process.exitCode = 1;
                 return;

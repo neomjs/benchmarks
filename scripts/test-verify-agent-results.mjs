@@ -482,6 +482,92 @@ describe('verifyAgentResults', () => {
             assert.equal(result.ok, true, `Memory Core buildRunManifest round-trip failed: ${result.errors.join('; ')}`);
             assert.equal(result.manifests, 3);
             assert.equal(result.summaryChecked, true);
+
+            const summary = await fs.readJson(path.join(dir, 'summary.json'));
+            assert.equal(summary.memoryCore.comparisons.length, 1);
+            assert.equal(summary.memoryCore.comparisons[0].eligibility.eligible, true);
+            assert.equal(summary.memoryCore.comparisons[0].signTest.verdict, 'insufficient-pairs');
+        });
+    });
+
+    it('retains null-model launch_failure trials in the Memory Core comparison denominator through schema and summary verification', async () => {
+        await withTempDir(async dir => {
+            const corpusSha = 'f5e885bba8c281ba3c14130f37b17368ec64aa98fd7b91ea354072baeb97499d',
+                  taskId    = 'memory-core-t01-adr0050-d8',
+                  entries   = [
+                      {arm: 'memory-core-workspace-markdown', memoryMode: 'workspace-markdown', packageVersion: null, run: 1, runs: 2, pass: true,  runOutcome: 'passed',         resolvedModel: 'claude-opus-5-6'},
+                      {arm: 'memory-core-workspace-markdown', memoryMode: 'workspace-markdown', packageVersion: null, run: 2, runs: 2, pass: true,  runOutcome: 'passed',         resolvedModel: 'claude-opus-5-6'},
+                      {arm: 'memory-core-1.0.0',              memoryMode: 'memory-core',        packageVersion: '1.0.0', run: 1, runs: 2, pass: true,  runOutcome: 'passed',      resolvedModel: 'claude-opus-5-6'},
+                      {arm: 'memory-core-1.0.0',              memoryMode: 'memory-core',        packageVersion: '1.0.0', run: 2, runs: 2, pass: false, runOutcome: 'launch_failure', resolvedModel: null}
+                  ];
+
+            for (const cfg of entries) {
+                const isLaunchFail = cfg.runOutcome === 'launch_failure',
+                      telemetry    = parseTranscriptTelemetry(
+                          isLaunchFail
+                              ? JSON.stringify({type: 'benchmark_launch_failure', timestamp: '2026-12-27T10:02:00.000Z', arm: cfg.arm, harness: 'claude-code', exitCode: 1, signal: null, diagnostic: 'launch failed'})
+                              : '',
+                          {
+                              arm             : cfg.arm,
+                              harness         : 'claude-code',
+                              verificationRuns: cfg.pass ? [{timestamp: '2026-12-27T10:00:45.000Z', pass: true}] : [],
+                              rootDir         : repoRoot
+                          }
+                      );
+                telemetry.exit          = {code: isLaunchFail ? 1 : 0, signal: null, timedOut: false};
+                telemetry.runOutcome    = cfg.runOutcome;
+                telemetry.resolvedModel = cfg.resolvedModel;
+                telemetry.memoryCore    = {
+                    memoryMode           : cfg.memoryMode,
+                    packageVersion       : cfg.packageVersion,
+                    corpusSha,
+                    splitId              : 'eval-v1',
+                    unsupportedModalities: cfg.packageVersion ? ['embeddings', 'visual'] : [],
+                    grading              : isLaunchFail ? null : {
+                        pass  : cfg.pass,
+                        score : 1,
+                        stages: {
+                            searchPrecededAction  : true,
+                            stage2Hit             : true,
+                            stage2HitRate         : 1,
+                            stage2ReturnedHit     : true,
+                            stage2ReturnedHitRate : 1,
+                            decidingDetailRead    : true,
+                            decidingDetailInferred: false,
+                            decidingDetailDelivery: 'observed',
+                            actionHonouredDecision: true
+                        }
+                    }
+                };
+
+                await fs.outputJson(path.join(dir, `claude/${cfg.arm}/run-${cfg.run}/manifest.json`), buildRunManifest({
+                    telemetry,
+                    task          : taskId,
+                    run           : cfg.run,
+                    runs          : cfg.runs,
+                    requestedModel: 'opus',
+                    startedAt     : new Date('2026-12-27T10:00:00.000Z'),
+                    endedAt       : new Date('2026-12-27T10:01:00.000Z'),
+                    rootDir       : repoRoot
+                }), {spaces: 2});
+            }
+
+            execFileSync(process.execPath, [summaryScriptPath, dir, '--json', path.join(dir, 'summary.json')], {cwd: repoRoot, encoding: 'utf8'});
+
+            const result = await verifyAgentResults({dir});
+            assert.equal(result.ok, true, `Memory Core launch_failure round-trip failed: ${result.errors.join('; ')}`);
+
+            const summary = await fs.readJson(path.join(dir, 'summary.json'));
+            assert.equal(summary.memoryCore.comparisons.length, 1);
+            const cmp = summary.memoryCore.comparisons[0];
+            assert.equal(cmp.model, 'claude-opus-5-6');
+            assert.equal(cmp.eligibility.eligible, true);
+            assert.equal(cmp.stage2.treatment.runs, 2);
+            assert.equal(cmp.stage2.treatment.passed, 1);
+            assert.equal(cmp.stage2.treatment.launchFailures, 1);
+            assert.equal(cmp.stage2.treatment.unreportedModelRuns, 1);
+            assert.equal(cmp.pairedTasks[0].outcome, 'loss');
+            assert.equal(cmp.signTest.verdict, 'insufficient-pairs');
         });
     });
 });

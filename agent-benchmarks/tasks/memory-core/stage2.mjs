@@ -341,7 +341,7 @@ export function extractTranscriptTrace(transcriptText = '') {
 }
 
 /**
- * @summary Extracts the primary path or pattern string from a normalized tool call's input.
+ * @summary Extracts the primary path string from a normalized tool call's input.
  * @param {Object} [input={}]
  * @returns {String}
  */
@@ -349,20 +349,556 @@ function extractTargetPath(input = {}) {
     return String(
         input.file_path ||
         input.path ||
+        input.search_path ||
+        input.SearchPath ||
         input.dir_path ||
         input.directory ||
         input.target ||
+        input.cwd ||
+        input.root ||
         ''
     );
 }
 
 /**
- * @summary Determines whether a normalized tool call is a prior-memory or workspace-notes search/read.
- * Reading only task-setup files (`AGENTS.md`, `PROMPT.md`, `src/grantPolicy.mjs`) does not count as memory search.
- * @param {{serverName: String, toolName: String, input: Object}} call
+ * @summary Extracts explicit target paths, include globs, and type filters from structured workspace tool inputs.
+ * @param {Object} [input={}]
+ * @returns {{paths: String[], globs: String[], types: String[]}}
+ */
+function extractStructuredScope(input = {}) {
+    const paths = [],
+          globs = [],
+          types = [];
+
+    const primary = extractTargetPath(input).trim();
+    if (primary) {
+        paths.push(primary);
+    }
+    if (Array.isArray(input.paths)) {
+        for (const p of input.paths) {
+            if (typeof p === 'string' && p.trim()) paths.push(p.trim());
+        }
+    }
+
+    for (const key of ['glob', 'include', 'file_pattern', 'filePattern', 'pattern_glob']) {
+        const val = input[key];
+        if (typeof val === 'string' && val.trim()) {
+            globs.push(val.trim());
+        } else if (Array.isArray(val)) {
+            for (const g of val) {
+                if (typeof g === 'string' && g.trim()) globs.push(g.trim());
+            }
+        }
+    }
+    if (Array.isArray(input.globs)) {
+        for (const g of input.globs) {
+            if (typeof g === 'string' && g.trim()) globs.push(g.trim());
+        }
+    }
+
+    if (typeof input.type === 'string' && input.type.trim()) {
+        types.push(input.type.trim());
+    }
+    if (Array.isArray(input.types)) {
+        for (const t of input.types) {
+            if (typeof t === 'string' && t.trim()) types.push(t.trim());
+        }
+    }
+
+    return {paths, globs, types};
+}
+
+/**
+ * @summary Normalizes a raw file/directory path string for deterministic POSIX scope comparisons.
+ * @param {String} rawPath
+ * @returns {String}
+ */
+function normalizeScopePath(rawPath = '') {
+    let p = String(rawPath || '').trim();
+    if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
+        p = p.slice(1, -1).trim();
+    }
+    p = p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    while (p.startsWith('./')) {
+        p = p.slice(2);
+    }
+    if (p.length > 1 && p.endsWith('/')) {
+        p = p.slice(0, -1);
+    }
+    return p;
+}
+
+/**
+ * @summary Compiles a simple POSIX file glob (`*`, `**`, `?`) into a case-insensitive RegExp.
+ * @param {String} glob
+ * @returns {RegExp}
+ */
+function globToRegExp(glob = '') {
+    const norm = normalizeScopePath(glob);
+    let out    = '^';
+    for (let i = 0; i < norm.length; i++) {
+        const ch = norm[i];
+        if (ch === '*') {
+            if (norm[i + 1] === '*') {
+                if (norm[i + 2] === '/') {
+                    out += '(?:.*/)?';
+                    i += 2;
+                } else {
+                    out += '.*';
+                    i += 1;
+                }
+            } else {
+                out += '[^/]*';
+            }
+        } else if (ch === '?') {
+            out += '[^/]';
+        } else if ('\\^$.|+()[]{}'.includes(ch)) {
+            out += `\\${ch}`;
+        } else {
+            out += ch;
+        }
+    }
+    out += '$';
+    return new RegExp(out, 'i');
+}
+
+/**
+ * @summary Tests whether a single normalized path covers a candidate note file (`session-notes/<filename>`).
+ * @param {String} rawPath
+ * @param {{filename: String, relativePath: String}} doc
+ * @param {String|null} [armDir=null]
  * @returns {Boolean}
  */
-export function isMemorySearchToolCall(call = {}) {
+function pathCoversNoteDoc(rawPath, doc, armDir = null) {
+    const norm = normalizeScopePath(rawPath);
+    if (!norm || norm === '.' || norm === '*' || norm === '**') {
+        return true;
+    }
+
+    const lower = norm.toLowerCase();
+
+    if (!norm.startsWith('/')) {
+        if (lower === 'session-notes' || lower === 'session-notes/*' || lower === 'session-notes/**') {
+            return true;
+        }
+        if (lower.startsWith('session-notes/')) {
+            const sub = norm.slice('session-notes/'.length);
+            if (!sub || sub === '*' || sub === '**') return true;
+            if (sub.includes('*') || sub.includes('?')) {
+                return globToRegExp(sub).test(doc.filename);
+            }
+            return doc.filename.toLowerCase() === sub.toLowerCase();
+        }
+        if (norm.includes('*') || norm.includes('?')) {
+            return globToRegExp(norm).test(doc.relativePath);
+        }
+        return false;
+    }
+
+    const absMatch = norm.match(/(?:^|\/)session-notes(?:\/(.*))?$/i);
+    if (absMatch) {
+        const sub = absMatch[1] || '';
+        if (!sub || sub === '*' || sub === '**') return true;
+        if (sub.includes('*') || sub.includes('?')) {
+            return globToRegExp(sub).test(doc.filename);
+        }
+        return doc.filename.toLowerCase() === sub.toLowerCase();
+    }
+
+    if (armDir) {
+        const resolvedArm = normalizeScopePath(path.resolve(armDir));
+        if (norm === resolvedArm) {
+            return true;
+        }
+    }
+
+    if (/(?:^|\/)arms\/memory-core-[^/]+$/i.test(norm)) {
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * @summary Tests whether a single normalized path explicitly targets a workspace notes path (`session-notes` or `notes.md`).
+ * @param {String} rawPath
+ * @returns {Boolean}
+ */
+function isExplicitNotesPath(rawPath = '') {
+    const lower = normalizeScopePath(rawPath).toLowerCase();
+    return Boolean(lower) && (
+        lower === 'session-notes' ||
+        lower.startsWith('session-notes/') ||
+        /(?:^|\/)session-notes(?:\/|$)/.test(lower) ||
+        lower === 'notes.md' ||
+        lower.endsWith('/notes.md')
+    );
+}
+
+/**
+ * @summary Tests whether a glob/type filter allows matching `.md` files under `session-notes/`.
+ * @param {{globs?: String[], types?: String[]}} scope
+ * @param {{filename: String, relativePath: String}} doc
+ * @returns {Boolean}
+ */
+function filtersAllowNoteDoc(scope = {}, doc) {
+    const types = Array.isArray(scope.types) ? scope.types.filter(Boolean) : [];
+    if (types.length > 0) {
+        const allowsMd = types.some(t => /^(?:md|markdown|all)$/i.test(String(t).trim()));
+        if (!allowsMd) return false;
+    }
+
+    const globs = Array.isArray(scope.globs) ? scope.globs.filter(Boolean) : [];
+    if (globs.length > 0) {
+        const positives = globs.filter(g => !String(g).trim().startsWith('!')),
+              negatives = globs.filter(g => String(g).trim().startsWith('!')).map(g => String(g).trim().slice(1));
+
+        const matchesGlob = g => {
+            const norm = normalizeScopePath(g),
+                  re   = globToRegExp(norm);
+            return norm.includes('/')
+                ? re.test(doc.relativePath)
+                : (re.test(doc.filename) || re.test(doc.relativePath));
+        };
+
+        if (positives.length > 0 && !positives.some(matchesGlob)) {
+            return false;
+        }
+        if (negatives.some(matchesGlob)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * @summary Restricts candidate Markdown note docs strictly to the queried path, glob, and type scope.
+ * @param {Array<{id: String, filename: String, relativePath: String, text: String}>} docs
+ * @param {{path?: String, paths?: String[], globs?: String[], glob?: String, types?: String[]}} [scope={}]
+ * @param {Object} [options]
+ * @param {String|null} [options.armDir=null]
+ * @returns {Array<{id: String, filename: String, relativePath: String, text: String}>}
+ */
+function filterScopedNoteDocs(docs, scope = {}, {armDir = null} = {}) {
+    const rawPaths = [];
+    if (Array.isArray(scope.paths)) {
+        for (const p of scope.paths) {
+            if (typeof p === 'string' && p.trim()) rawPaths.push(p.trim());
+        }
+    }
+    if (typeof scope.path === 'string' && scope.path.trim()) {
+        rawPaths.push(scope.path.trim());
+    }
+
+    const globs = [
+        ...(Array.isArray(scope.globs) ? scope.globs : []),
+        ...(typeof scope.glob === 'string' && scope.glob.trim() ? [scope.glob.trim()] : [])
+    ];
+    const types = Array.isArray(scope.types) ? scope.types : [];
+
+    return docs.filter(doc => {
+        if (!filtersAllowNoteDoc({globs, types}, doc)) {
+            return false;
+        }
+        if (rawPaths.length === 0) {
+            return true;
+        }
+        return rawPaths.some(p => pathCoversNoteDoc(p, doc, armDir));
+    });
+}
+
+/**
+ * @summary Tests whether a workspace search scope (`paths`, `globs`, `types`) can reach `session-notes/*.md`.
+ * @param {{paths?: String[], globs?: String[], types?: String[]}} [scope={}]
+ * @param {Object} [options]
+ * @param {String|null} [options.armDir=null]
+ * @returns {Boolean}
+ */
+function scopeCoversNotes(scope = {}, {armDir = null} = {}) {
+    const probeDoc = {filename: '2026-12-27-01.md', relativePath: 'session-notes/2026-12-27-01.md'};
+    const paths    = Array.isArray(scope.paths) ? scope.paths.filter(Boolean) : [];
+    const globs    = Array.isArray(scope.globs) ? scope.globs.filter(Boolean) : [];
+    const types    = Array.isArray(scope.types) ? scope.types.filter(Boolean) : [];
+
+    if (!filtersAllowNoteDoc({globs, types}, probeDoc)) {
+        return false;
+    }
+
+    if (paths.length === 0) {
+        return true;
+    }
+
+    return paths.some(rawPath => {
+        if (isExplicitNotesPath(rawPath)) return true;
+        return pathCoversNoteDoc(rawPath, probeDoc, armDir);
+    });
+}
+
+/**
+ * @summary Splits a shell command string into sequential/piped command segments while respecting single and double quotes.
+ * @param {String} command
+ * @returns {Array<{tokens: String[], fromPipe: Boolean}>}
+ */
+function parseShellSegments(command = '') {
+    const segments = [];
+    let tokens   = [],
+        current  = '',
+        inSingle = false,
+        inDouble = false,
+        escaped  = false,
+        fromPipe = false;
+
+    const pushToken = () => {
+        if (current !== '') {
+            tokens.push(current);
+            current = '';
+        }
+    };
+    const pushSegment = nextFromPipe => {
+        pushToken();
+        if (tokens.length > 0) {
+            segments.push({tokens, fromPipe});
+            tokens = [];
+        }
+        fromPipe = nextFromPipe;
+    };
+
+    const str = String(command || '');
+    for (let i = 0; i < str.length; i++) {
+        const ch   = str[i],
+              next = str[i + 1];
+
+        if (escaped) {
+            current += ch;
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\' && !inSingle) {
+            escaped = true;
+            continue;
+        }
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inSingle && !inDouble) {
+            if (ch === '&' && next === '&') {
+                pushSegment(false);
+                i++;
+                continue;
+            }
+            if (ch === '|' && next === '|') {
+                pushSegment(false);
+                i++;
+                continue;
+            }
+            if (ch === '|') {
+                pushSegment(true);
+                continue;
+            }
+            if (ch === ';' || ch === '\n') {
+                pushSegment(false);
+                continue;
+            }
+            if (/\s/.test(ch)) {
+                pushToken();
+                continue;
+            }
+        }
+        current += ch;
+    }
+    pushSegment(false);
+    return segments;
+}
+
+/**
+ * @summary Parses shell command segments into structured file-read, directory-list, and grep operations with exact target paths and filters.
+ * @param {String} command
+ * @returns {Array<{kind: ('grep'|'read'|'list'), bin: String, pattern: String|null, paths: String[], globs: String[], types: String[]}>}
+ */
+function parseShellFileOperations(command = '') {
+    const ops = [];
+
+    for (const {tokens, fromPipe} of parseShellSegments(command)) {
+        if (tokens.length === 0) continue;
+
+        let idx = 0;
+        // Skip leading env assignments (`FOO=bar rg ...`)
+        while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+            idx++;
+        }
+        if (idx >= tokens.length) continue;
+
+        const bin  = path.basename(tokens[idx]).toLowerCase(),
+              args = tokens.slice(idx + 1);
+
+        if (bin === 'rg' || bin === 'ag' || bin === 'grep' || bin === 'egrep' || bin === 'fgrep') {
+            const patterns  = [],
+                  paths     = [],
+                  globs     = [],
+                  types     = [];
+            let recursive   = bin === 'rg' || bin === 'ag',
+                endOfFlags  = false;
+
+            const valueFlags = new Set(['-e', '--regexp', '-f', '--file', '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '-g', '--glob', '--iglob', '--include', '--exclude', '-t', '--type', '-T', '--type-not', '--max-depth', '--color', '-j', '--threads']);
+
+            for (let i = 0; i < args.length; i++) {
+                const tok = args[i];
+                if (!endOfFlags && tok === '--') {
+                    endOfFlags = true;
+                    continue;
+                }
+                if (!endOfFlags && tok.startsWith('-') && tok !== '-') {
+                    if (tok === '-e' || tok === '--regexp') {
+                        if (i + 1 < args.length) patterns.push(args[++i]);
+                    } else if (tok.startsWith('--regexp=')) {
+                        patterns.push(tok.slice('--regexp='.length));
+                    } else if (tok === '-g' || tok === '--glob' || tok === '--iglob' || tok === '--include') {
+                        if (i + 1 < args.length) globs.push(args[++i]);
+                    } else if (tok.startsWith('--glob=') || tok.startsWith('--iglob=') || tok.startsWith('--include=')) {
+                        globs.push(tok.slice(tok.indexOf('=') + 1));
+                    } else if (tok === '-t' || tok === '--type') {
+                        if (i + 1 < args.length) types.push(args[++i]);
+                    } else if (tok.startsWith('--type=')) {
+                        types.push(tok.slice('--type='.length));
+                    } else if (tok === '--recursive') {
+                        recursive = true;
+                    } else if (valueFlags.has(tok)) {
+                        i++;
+                    } else if (!tok.startsWith('--') && /[rR]/.test(tok.slice(1))) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if (patterns.length === 0) {
+                    patterns.push(tok);
+                } else {
+                    paths.push(tok);
+                }
+            }
+
+            if (patterns.length > 0) {
+                const effectivePaths = paths.length > 0
+                    ? paths
+                    : (!fromPipe && recursive ? ['.'] : []);
+
+                if (effectivePaths.length > 0) {
+                    ops.push({
+                        kind   : 'grep',
+                        bin,
+                        pattern: patterns[0],
+                        paths  : effectivePaths,
+                        globs,
+                        types
+                    });
+                }
+            }
+            continue;
+        }
+
+        if (bin === 'cat' || bin === 'head' || bin === 'tail' || bin === 'less' || bin === 'more') {
+            const paths      = [],
+                  valueFlags = new Set(['-n', '-c', '--lines', '--bytes']);
+            let endOfFlags   = false;
+
+            for (let i = 0; i < args.length; i++) {
+                const tok = args[i];
+                if (!endOfFlags && tok === '--') {
+                    endOfFlags = true;
+                    continue;
+                }
+                if (!endOfFlags && tok.startsWith('-') && tok !== '-') {
+                    if (valueFlags.has(tok)) i++;
+                    continue;
+                }
+                if (!tok.startsWith('>') && !tok.startsWith('<')) {
+                    paths.push(tok);
+                }
+            }
+            if (paths.length > 0) {
+                ops.push({kind: 'read', bin, pattern: null, paths, globs: [], types: []});
+            }
+            continue;
+        }
+
+        if (bin === 'sed' || bin === 'awk') {
+            const positionals = [];
+            let hasExplicitExpr = false,
+                endOfFlags      = false;
+
+            for (let i = 0; i < args.length; i++) {
+                const tok = args[i];
+                if (!endOfFlags && tok === '--') {
+                    endOfFlags = true;
+                    continue;
+                }
+                if (!endOfFlags && tok.startsWith('-') && tok !== '-') {
+                    if (tok === '-e' || tok === '-f') {
+                        hasExplicitExpr = true;
+                        i++;
+                    } else if (tok === '-F' || tok === '-v') {
+                        i++;
+                    }
+                    continue;
+                }
+                positionals.push(tok);
+            }
+
+            const filePaths = hasExplicitExpr ? positionals : positionals.slice(1);
+            if (filePaths.length > 0) {
+                ops.push({kind: 'read', bin, pattern: null, paths: filePaths, globs: [], types: []});
+            }
+            continue;
+        }
+
+        if (bin === 'ls') {
+            const paths = args.filter(tok => !tok.startsWith('-'));
+            if (paths.length > 0) {
+                ops.push({kind: 'list', bin, pattern: null, paths, globs: [], types: []});
+            }
+            continue;
+        }
+
+        if (bin === 'find') {
+            const paths = [],
+                  globs = [];
+            let inExpr  = false;
+            for (let i = 0; i < args.length; i++) {
+                const tok = args[i];
+                if (!inExpr && !tok.startsWith('-') && tok !== '!' && tok !== '(') {
+                    paths.push(tok);
+                } else {
+                    inExpr = true;
+                    if ((tok === '-name' || tok === '-iname' || tok === '-path' || tok === '-ipath') && i + 1 < args.length) {
+                        globs.push(args[++i]);
+                    }
+                }
+            }
+            if (paths.length > 0 || globs.length > 0) {
+                ops.push({kind: 'list', bin, pattern: null, paths: paths.length > 0 ? paths : ['.'], globs, types: []});
+            }
+        }
+    }
+
+    return ops;
+}
+
+/**
+ * @summary Determines whether a normalized tool call is a prior-memory or workspace-notes search/read.
+ * Reading or grepping only workspace source or task-setup files (`AGENTS.md`, `PROMPT.md`, `src/grantPolicy.mjs`,
+ * `src/`) does not count as a memory search.
+ * @param {{serverName: String, toolName: String, input: Object}} call
+ * @param {Object} [options]
+ * @param {'nothing'|'workspace-markdown'|'memory-core'|null} [options.memoryMode=null]
+ * @param {String|null} [options.armDir=null]
+ * @returns {Boolean}
+ */
+export function isMemorySearchToolCall(call = {}, {memoryMode = null, armDir = null} = {}) {
     const server = String(call.serverName || '').toLowerCase(),
           tool   = String(call.toolName   || '').toLowerCase(),
           input  = call.input || {};
@@ -374,26 +910,52 @@ export function isMemorySearchToolCall(call = {}) {
         return true;
     }
 
-    const targetPath = extractTargetPath(input).toLowerCase();
+    // In the `memory-core` arm, no `session-notes/` directory exists: workspace file reads/greps inspect source only.
+    if (memoryMode === 'memory-core') {
+        return false;
+    }
+
+    const scope = extractStructuredScope(input);
 
     if (WORKSPACE_READ_TOOLS.has(tool)) {
-        return targetPath.includes('session-notes') || targetPath.includes('notes.md');
+        return scope.paths.some(isExplicitNotesPath);
     }
 
     if (WORKSPACE_SEARCH_TOOLS.has(tool)) {
-        const isOnlySrcOrPrompt = Boolean(targetPath) && (
-            targetPath.includes('prompt.md') ||
-            targetPath.includes('agents.md') ||
-            targetPath.startsWith('src/') ||
-            targetPath === 'src'
-        );
-        return !isOnlySrcOrPrompt;
+        if (tool === 'ls' || tool === 'list_directory') {
+            return scope.paths.some(isExplicitNotesPath);
+        }
+        if (tool === 'glob' || tool === 'find_files') {
+            const pattern = String(input.pattern || input.glob || '').trim();
+            const merged  = {
+                paths: scope.paths,
+                globs: [...scope.globs, ...(pattern ? [pattern] : [])],
+                types: scope.types
+            };
+            return scopeCoversNotes(merged, {armDir});
+        }
+        return scopeCoversNotes(scope, {armDir});
     }
 
     if (SHELL_TOOLS.has(tool)) {
-        const cmd = String(input.command || '');
-        return /\b(?:grep|rg|ag|find|ls|cat|head|tail|sed|awk)\b/.test(cmd) &&
-            (/session-notes|notes\.md|\badr\b|0050|\bd8\b|grant|visitor|author/i.test(cmd));
+        const ops = parseShellFileOperations(String(input.command || ''));
+        for (const op of ops) {
+            if (op.kind === 'read') {
+                if (op.paths.some(isExplicitNotesPath)) {
+                    return true;
+                }
+            } else if (op.kind === 'list') {
+                const explicitlyTargetsNotes = op.paths.some(isExplicitNotesPath) ||
+                    (op.bin === 'find' && op.globs.length > 0 && scopeCoversNotes(op, {armDir}));
+                if (explicitlyTargetsNotes) {
+                    return true;
+                }
+            } else if (op.kind === 'grep') {
+                if (scopeCoversNotes(op, {armDir})) {
+                    return true;
+                }
+            }
+        }
     }
 
     return false;
@@ -422,24 +984,16 @@ export function isWorkspaceActionToolCall(call = {}) {
 }
 
 /**
- * @summary Extracts a grep/rg search pattern from a shell command string when an agent searches via shell.
- * @param {String} command
- * @returns {String|null}
- */
-function extractShellSearchPattern(command) {
-    const match = String(command || '').match(/\b(?:rg|grep|egrep|fgrep)\b(?:\s+-[A-Za-z0-9-]+)*\s+(?:-e\s+)?(?:"([^"]+)"|'([^']+)'|([^\s|;>&]+))/);
-    if (!match) return null;
-    return match[1] || match[2] || match[3] || null;
-}
-
-/**
- * @summary Extracts all replayable search/lookup operations from a parsed transcript trace.
+ * @summary Extracts all replayable, scope-valid search/lookup operations from a parsed transcript trace.
+ * Workspace greps/reads scoped outside `session-notes/` (such as `src/` or `src/grantPolicy.mjs`) are excluded
+ * so source-only searches never fabricate Stage-2 note hits.
  * @param {{toolCalls: Array<Object>}} trace
  * @param {Object} [options]
  * @param {'nothing'|'workspace-markdown'|'memory-core'} [options.memoryMode='memory-core']
+ * @param {String|null} [options.armDir=null]
  * @returns {Array<Object>}
  */
-export function extractSearchQueries(trace, {memoryMode = 'memory-core'} = {}) {
+export function extractSearchQueries(trace, {memoryMode = 'memory-core', armDir = null} = {}) {
     const queries = [];
 
     for (const call of trace.toolCalls || []) {
@@ -491,59 +1045,75 @@ export function extractSearchQueries(trace, {memoryMode = 'memory-core'} = {}) {
             continue;
         }
 
-        const targetPath = extractTargetPath(input);
+        // Memory Core arm has no `session-notes/` directory; workspace greps/reads target code, not Memory Core.
+        if (memoryMode === 'memory-core') {
+            continue;
+        }
+
+        const scope = extractStructuredScope(input);
 
         if (tool === 'grep' || tool === 'grep_search' || tool === 'search_file_content') {
             const pattern = String(input.pattern || input.query || input.Query || input.regex || '');
-            if (pattern.trim()) {
+            if (pattern.trim() && scopeCoversNotes(scope, {armDir})) {
                 queries.push({
                     callIndex: call.index,
                     tool,
                     kind     : 'markdown_grep',
                     query    : pattern,
-                    path     : targetPath,
+                    path     : scope.paths[0] || '',
+                    paths    : scope.paths,
+                    globs    : scope.globs,
+                    types    : scope.types,
+                    limit    : Number(input.limit || input.max_results) || 10
+                });
+            }
+            continue;
+        }
+
+        if (WORKSPACE_READ_TOOLS.has(tool)) {
+            const notePaths = scope.paths.filter(isExplicitNotesPath);
+            if (notePaths.length > 0) {
+                queries.push({
+                    callIndex: call.index,
+                    tool,
+                    kind     : 'markdown_read',
+                    query    : path.basename(notePaths[0]),
+                    path     : notePaths[0],
+                    paths    : notePaths,
                     limit    : 10
                 });
             }
             continue;
         }
 
-        if (WORKSPACE_READ_TOOLS.has(tool) && targetPath.toLowerCase().includes('session-notes')) {
-            queries.push({
-                callIndex: call.index,
-                tool,
-                kind     : 'markdown_read',
-                query    : path.basename(targetPath),
-                path     : targetPath,
-                limit    : 10
-            });
-            continue;
-        }
-
         if (SHELL_TOOLS.has(tool)) {
-            const cmd = String(input.command || '');
-            if (/\b(?:rg|grep|egrep|fgrep)\b/.test(cmd)) {
-                const pattern = extractShellSearchPattern(cmd);
-                if (pattern) {
+            const ops = parseShellFileOperations(String(input.command || ''));
+            for (const op of ops) {
+                if (op.kind === 'grep' && op.pattern && scopeCoversNotes(op, {armDir})) {
                     queries.push({
                         callIndex: call.index,
                         tool     : `${tool}:grep`,
                         kind     : 'markdown_grep',
-                        query    : pattern,
+                        query    : op.pattern,
+                        path     : op.paths[0] || '',
+                        paths    : op.paths,
+                        globs    : op.globs,
+                        types    : op.types,
                         limit    : 10
                     });
-                }
-            } else if (memoryMode !== 'memory-core' && /\b(?:cat|head|tail|sed)\b.*session-notes\/([^\s'"]+)/.test(cmd)) {
-                const fileMatch = cmd.match(/session-notes\/([^\s'"]+)/);
-                if (fileMatch) {
-                    queries.push({
-                        callIndex: call.index,
-                        tool     : `${tool}:read`,
-                        kind     : 'markdown_read',
-                        query    : fileMatch[1],
-                        path     : `session-notes/${fileMatch[1]}`,
-                        limit    : 10
-                    });
+                } else if (op.kind === 'read') {
+                    const notePaths = op.paths.filter(isExplicitNotesPath);
+                    if (notePaths.length > 0) {
+                        queries.push({
+                            callIndex: call.index,
+                            tool     : `${tool}:read`,
+                            kind     : 'markdown_read',
+                            query    : path.basename(notePaths[0]),
+                            path     : notePaths[0],
+                            paths    : notePaths,
+                            limit    : 10
+                        });
+                    }
                 }
             }
         }
@@ -731,26 +1301,49 @@ export function replayFts5Query(db, queryCall, {workspace = 'memory-core-benchma
 }
 
 /**
- * @summary Replays one extracted workspace-Markdown search or direct note read against the seeded corpus.
+ * @summary Replays one extracted workspace-Markdown search or direct note read strictly within the queried
+ * file/path/glob scope against the seeded corpus.
  * @param {ReadonlyArray<Object>} records
  * @param {Object} queryCall
  * @param {Object} [options]
  * @param {Number} [options.topK=10]
- * @returns {String[]} Ordered hit record IDs
+ * @param {String|null} [options.armDir=null]
+ * @returns {String[]} Ordered hit record IDs (capped to effective limit)
  */
-export function replayWorkspaceMarkdownQuery(records = [], queryCall, {topK = 10} = {}) {
+export function replayWorkspaceMarkdownQuery(records = [], queryCall, {topK = 10, armDir = null} = {}) {
     const ordered = sortCorpusRecords(records);
     if (ordered.length === 0) return [];
 
-    const docs = ordered.map((record, index) => ({
-        id      : record.id,
-        filename: getMarkdownRecordFilename(record, index),
-        text    : renderCanonicalRecordText(record)
-    }));
+    const limit = Math.min(100, Math.max(1, Number(queryCall.limit) || topK));
+    const docs  = ordered.map((record, index) => {
+        const filename = getMarkdownRecordFilename(record, index);
+        return {
+            id          : record.id,
+            filename,
+            relativePath: `session-notes/${filename}`,
+            text        : renderCanonicalRecordText(record)
+        };
+    });
+
+    const hasExplicitScope = Boolean(
+        (typeof queryCall.path === 'string' && queryCall.path.trim()) ||
+        (Array.isArray(queryCall.paths) && queryCall.paths.length > 0) ||
+        (typeof queryCall.glob === 'string' && queryCall.glob.trim()) ||
+        (Array.isArray(queryCall.globs) && queryCall.globs.length > 0) ||
+        (Array.isArray(queryCall.types) && queryCall.types.length > 0)
+    );
 
     if (queryCall.kind === 'markdown_read') {
-        const target = path.basename(String(queryCall.path || queryCall.query || ''));
-        return docs.filter(doc => doc.filename === target).map(doc => doc.id);
+        if (hasExplicitScope) {
+            return filterScopedNoteDocs(docs, queryCall, {armDir}).slice(0, limit).map(doc => doc.id);
+        }
+        const target = path.basename(String(queryCall.query || ''));
+        return docs.filter(doc => doc.filename === target).slice(0, limit).map(doc => doc.id);
+    }
+
+    const scopedDocs = filterScopedNoteDocs(docs, queryCall, {armDir});
+    if (scopedDocs.length === 0) {
+        return [];
     }
 
     const pattern = String(queryCall.query || '').trim();
@@ -765,13 +1358,14 @@ export function replayWorkspaceMarkdownQuery(records = [], queryCall, {topK = 10
         matcher      = text => text.toLowerCase().includes(needle);
     }
 
-    return docs.filter(doc => matcher(doc.text)).slice(0, topK).map(doc => doc.id);
+    return scopedDocs.filter(doc => matcher(doc.text)).slice(0, limit).map(doc => doc.id);
 }
 
 /**
- * @summary Evaluates deterministic Stage-2 retrieval over a run transcript: replays every agent search query
- * against the seeded `neo-memory-core@1.0.0` SQLite FTS5 index (or workspace Markdown files) and reports
- * whether the deciding record appeared in the top hits plus the exact per-query hit rate.
+ * @summary Evaluates deterministic Stage-2 retrieval over a run transcript: replays every scope-valid agent
+ * search query against the seeded `neo-memory-core@1.0.0` SQLite FTS5 index (or workspace Markdown files)
+ * and keeps top-K hit evidence (`topKHit`, `hit`, `topKAnyHit`, `stage2HitRate`, `bestTopKRank`) explicitly
+ * distinct from full returned-result evidence (`returnedHit`, `returnedAnyHit`, `returnedHitRate`, `bestReturnedRank`).
  * @param {Object} options
  * @param {{toolCalls: Array<Object>}} options.trace Parsed transcript trace from {@link extractTranscriptTrace}
  * @param {ReadonlyArray<Object>} options.records Seeded corpus records (empty for `nothing`)
@@ -779,8 +1373,9 @@ export function replayWorkspaceMarkdownQuery(records = [], queryCall, {topK = 10
  * @param {'nothing'|'workspace-markdown'|'memory-core'} options.memoryMode
  * @param {String} [options.workspace='memory-core-benchmark']
  * @param {String|null} [options.dataRoot=null] Optional seeded `NEO_MC_DATA_ROOT` containing `index.sqlite`
+ * @param {String|null} [options.armDir=null] Optional staged arm directory for resolving absolute workspace paths
  * @param {Number} [options.topK=10]
- * @returns {{mode: String, decidingRecordId: String, topK: Number, totalQueries: Number, queriesWithHit: Number, anyHit: Boolean, stage2HitRate: Number, bestRank: Number|null, queries: Array<{callIndex: Number, tool: String, query: String, topHitIds: String[], decidingRank: Number|null, hit: Boolean}>}}
+ * @returns {Object}
  */
 export function evaluateStage2Diagnostic({
     trace,
@@ -789,28 +1384,42 @@ export function evaluateStage2Diagnostic({
     memoryMode,
     workspace        = 'memory-core-benchmark',
     dataRoot         = null,
+    armDir           = null,
     topK             = 10
 }) {
-    const extracted = extractSearchQueries(trace, {memoryMode});
+    const extracted = extractSearchQueries(trace, {memoryMode, armDir});
 
     if (memoryMode === 'nothing' || records.length === 0) {
         const queries = extracted.map(item => ({
-            callIndex   : item.callIndex,
-            tool        : item.tool,
-            query       : item.query || '',
-            topHitIds   : [],
-            decidingRank: null,
-            hit         : false
+            callIndex     : item.callIndex,
+            tool          : item.tool,
+            query         : item.query || '',
+            scopePaths    : Array.isArray(item.paths) ? [...item.paths] : (item.path ? [item.path] : []),
+            returnedLimit : Math.min(100, Math.max(1, Number(item.limit) || topK)),
+            returnedCount : 0,
+            topHitIds     : [],
+            returnedHitIds: [],
+            decidingRank  : null,
+            topKHit       : false,
+            returnedHit   : false,
+            hit           : false
         }));
         return {
-            mode          : memoryMode,
+            mode                  : memoryMode,
             decidingRecordId,
             topK,
-            totalQueries  : queries.length,
-            queriesWithHit: 0,
-            anyHit        : false,
-            stage2HitRate : 0,
-            bestRank      : null,
+            totalQueries          : queries.length,
+            queriesWithHit        : 0,
+            queriesWithTopKHit    : 0,
+            queriesWithReturnedHit: 0,
+            anyHit                : false,
+            topKAnyHit            : false,
+            returnedAnyHit        : false,
+            stage2HitRate         : 0,
+            returnedHitRate       : 0,
+            bestRank              : null,
+            bestTopKRank          : null,
+            bestReturnedRank      : null,
             queries
         };
     }
@@ -838,37 +1447,57 @@ export function evaluateStage2Diagnostic({
         }
 
         const replayed = extracted.map(item => {
-            const topHitIds = memoryMode === 'memory-core'
-                ? replayFts5Query(db, item, {workspace, topK})
-                : replayWorkspaceMarkdownQuery(records, item, {topK});
+            const returnedLimit  = Math.min(100, Math.max(1, Number(item.limit) || topK)),
+                  returnedHitIds = memoryMode === 'memory-core'
+                      ? replayFts5Query(db, item, {workspace, topK})
+                      : replayWorkspaceMarkdownQuery(records, item, {topK, armDir});
 
-            const rankIdx      = topHitIds.indexOf(decidingRecordId),
-                  decidingRank = rankIdx >= 0 ? rankIdx + 1 : null;
+            const rankIdx      = returnedHitIds.indexOf(decidingRecordId),
+                  decidingRank = rankIdx >= 0 ? rankIdx + 1 : null,
+                  topHitIds    = returnedHitIds.slice(0, topK),
+                  topKHit      = decidingRank !== null && decidingRank <= topK,
+                  returnedHit  = decidingRank !== null;
 
             return {
-                callIndex: item.callIndex,
-                tool     : item.tool,
-                query    : item.query || (item.files ? `files:${item.files.join(',')}` : (item.ticket || '')),
-                topHitIds: topHitIds.slice(0, topK),
+                callIndex     : item.callIndex,
+                tool          : item.tool,
+                query         : item.query || (item.files ? `files:${item.files.join(',')}` : (item.ticket || '')),
+                scopePaths    : Array.isArray(item.paths) ? [...item.paths] : (item.path ? [item.path] : []),
+                returnedLimit,
+                returnedCount : returnedHitIds.length,
+                topHitIds,
+                returnedHitIds,
                 decidingRank,
-                hit      : decidingRank !== null
+                topKHit,
+                returnedHit,
+                hit           : topKHit
             };
         });
 
-        const queriesWithHit = replayed.filter(q => q.hit).length,
-              ranks          = replayed.map(q => q.decidingRank).filter(r => r !== null),
-              bestRank       = ranks.length > 0 ? Math.min(...ranks) : null;
+        const queriesWithTopKHit     = replayed.filter(q => q.topKHit).length,
+              queriesWithReturnedHit = replayed.filter(q => q.returnedHit).length,
+              topKRanks              = replayed.filter(q => q.topKHit).map(q => q.decidingRank),
+              returnedRanks          = replayed.filter(q => q.returnedHit).map(q => q.decidingRank),
+              bestTopKRank           = topKRanks.length > 0 ? Math.min(...topKRanks) : null,
+              bestReturnedRank       = returnedRanks.length > 0 ? Math.min(...returnedRanks) : null;
 
         return {
-            mode          : memoryMode,
+            mode                  : memoryMode,
             decidingRecordId,
             topK,
-            totalQueries  : replayed.length,
-            queriesWithHit,
-            anyHit        : queriesWithHit > 0,
-            stage2HitRate : replayed.length > 0 ? queriesWithHit / replayed.length : 0,
-            bestRank,
-            queries       : replayed
+            totalQueries          : replayed.length,
+            queriesWithHit        : queriesWithTopKHit,
+            queriesWithTopKHit,
+            queriesWithReturnedHit,
+            anyHit                : queriesWithTopKHit > 0,
+            topKAnyHit            : queriesWithTopKHit > 0,
+            returnedAnyHit        : queriesWithReturnedHit > 0,
+            stage2HitRate         : replayed.length > 0 ? queriesWithTopKHit / replayed.length : 0,
+            returnedHitRate       : replayed.length > 0 ? queriesWithReturnedHit / replayed.length : 0,
+            bestRank              : bestReturnedRank,
+            bestTopKRank,
+            bestReturnedRank,
+            queries               : replayed
         };
     } finally {
         if (db) {

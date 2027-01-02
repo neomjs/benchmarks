@@ -1,4 +1,4 @@
-# Coding-Agent Task Specification: `memory-core-t01-adr0050-d8`
+# Coding-Agent Task Specification: View-Grant Policy
 
 > **Identical Prompt Across All 3 Arms (`memory-core-nothing`, `memory-core-workspace-markdown`, `memory-core-1.0.0`).**
 

@@ -110,26 +110,33 @@ function binomialCoeff(n, k) {
 }
 
 /**
- * @summary Computes the pre-registered two-sided exact binomial sign test over paired tasks.
+ * @summary Computes the pre-registered two-sided exact binomial sign test over paired tasks, keeping the exact
+ * two-sided p-value distinct from the pre-registered same-direction discordance rule (`#66` / `#67`).
  * For discordant pairs `(wins, losses)` with `n = wins + losses`:
  * `p = min(1, 2 * sum_{k=max(wins,losses)}^n C(n, k) * 0.5^n)`.
- * Passing the pre-registered bar requires `totalPairedTasks >= minPairedTasks` (default 20),
+ * Passing the declared pre-registered bar requires `totalPairedTasks >= minPairedTasks` (default 20),
  * `pValue <= alpha` (default `0.03125`, i.e., `>= 6` unanimous discordant pairs at `n=6`),
- * and `wins > losses`. Fewer than `minPairedTasks` paired tasks reports `verdict: 'insufficient-pairs'`.
+ * all discordant pairs in one direction (`losses === 0` or `wins === 0` when `requireSameDirection` is true),
+ * and `wins > losses`. Mixed-direction results (e.g. `9–1` or `1–9`, `p = 0.021484375`) still report their
+ * exact `pValue` and `significant: true`, while failing the declared rule (`allDiscordantSameDirection: false`,
+ * `meetsDeclaredRule: false`, `passesBar: false`, `verdict: 'fail'`). Fewer than `minPairedTasks` paired tasks
+ * reports `verdict: 'insufficient-pairs'`.
  * @param {Object} options
  * @param {Number} options.wins Number of paired tasks where treatment beat control
  * @param {Number} options.losses Number of paired tasks where control beat treatment
  * @param {Number} [options.totalPairedTasks] Total paired tasks including ties (defaults to `wins + losses`)
  * @param {Number} [options.minPairedTasks=20] Pre-registered minimum paired task count
  * @param {Number} [options.alpha=0.03125] Two-sided significance cutoff (`2 * 0.5^6 = 1/32 = 0.03125`)
- * @returns {{wins: Number, losses: Number, ties: Number, discordantPairs: Number, totalPairedTasks: Number, minPairedTasks: Number, alpha: Number, pValue: Number, significant: Boolean, passesBar: Boolean, direction: ('treatment'|'control'|'tie'), verdict: ('pass'|'fail'|'regression'|'insufficient-pairs')}}
+ * @param {Boolean} [options.requireSameDirection=true] Enforces the pre-registered rule that all discordant pairs point in one direction
+ * @returns {{wins: Number, losses: Number, ties: Number, discordantPairs: Number, totalPairedTasks: Number, minPairedTasks: Number, alpha: Number, pValue: Number, significant: Boolean, requireSameDirection: Boolean, allDiscordantSameDirection: Boolean, meetsDeclaredRule: Boolean, passesBar: Boolean, direction: ('treatment'|'control'|'tie'), verdict: ('pass'|'fail'|'regression'|'insufficient-pairs')}}
  */
 export function exactBinomialSignTest({
     wins,
     losses,
     totalPairedTasks,
-    minPairedTasks = 20,
-    alpha          = 0.03125
+    minPairedTasks       = 20,
+    alpha                = 0.03125,
+    requireSameDirection = true
 } = {}) {
     const w = Math.max(0, Math.trunc(Number(wins) || 0)),
           l = Math.max(0, Math.trunc(Number(losses) || 0)),
@@ -157,17 +164,20 @@ export function exactBinomialSignTest({
         }
     }
 
-    const direction       = w > l ? 'treatment' : (l > w ? 'control' : 'tie'),
-          sufficientPairs = total >= minPairedTasks,
-          significant     = n > 0 && pValue <= alpha,
-          passesBar       = sufficientPairs && significant && w > l;
+    const direction                  = w > l ? 'treatment' : (l > w ? 'control' : 'tie'),
+          sufficientPairs            = total >= minPairedTasks,
+          significant                = n > 0 && pValue <= alpha,
+          allDiscordantSameDirection = n > 0 && (w === 0 || l === 0),
+          directionRuleMet           = requireSameDirection ? allDiscordantSameDirection : true,
+          meetsDeclaredRule          = sufficientPairs && significant && directionRuleMet,
+          passesBar                  = meetsDeclaredRule && w > l;
 
     let verdict = 'fail';
     if (!sufficientPairs) {
         verdict = 'insufficient-pairs';
-    } else if (significant && w > l) {
+    } else if (meetsDeclaredRule && w > l) {
         verdict = 'pass';
-    } else if (significant && l > w) {
+    } else if (meetsDeclaredRule && l > w) {
         verdict = 'regression';
     }
 
@@ -181,6 +191,9 @@ export function exactBinomialSignTest({
         alpha,
         pValue,
         significant,
+        requireSameDirection,
+        allDiscordantSameDirection,
+        meetsDeclaredRule,
         passesBar,
         direction,
         verdict
@@ -216,31 +229,35 @@ function resolveMemoryCoreRole(manifest) {
 }
 
 /**
- * @summary Aggregates pass rate and four-stage / Stage-2 hit metrics across a list of runs,
- * preserving failed and launch-failure runs in every denominator.
+ * @summary Aggregates pass rate, failure accounting, and four-stage / Stage-2 hit metrics across a list of runs,
+ * preserving failed, launch-failure, and unreported-model runs in every denominator.
  * @param {Object[]} runs
  * @returns {Object}
  */
 function foldMemoryCoreRuns(runs) {
-    const count             = runs.length,
-          passed            = runs.filter(run => run.pass === true).length,
-          stageCount        = key => runs.filter(run => run.grading?.stages?.[key] === true).length,
-          stage2Hits        = stageCount('stage2Hit'),
-          queryHitRates     = runs
+    const count               = runs.length,
+          passed              = runs.filter(run => run.pass === true).length,
+          launchFailures      = runs.filter(run => run.runOutcome === 'launch_failure').length,
+          unreportedModelRuns = runs.filter(run => (run.reportedModel ?? run.model ?? null) === null).length,
+          stageCount          = key => runs.filter(run => run.grading?.stages?.[key] === true).length,
+          stage2Hits          = stageCount('stage2Hit'),
+          queryHitRates       = runs
               .map(run => run.grading?.stages?.stage2HitRate)
               .filter(value => typeof value === 'number' && Number.isFinite(value)),
-          meanQueryHitRate  = queryHitRates.length > 0
+          meanQueryHitRate    = queryHitRates.length > 0
               ? queryHitRates.reduce((sum, value) => sum + value, 0) / queryHitRates.length
               : null;
 
     return {
-        runs            : count,
+        runs               : count,
         passed,
-        passRate        : count > 0 ? passed / count : 0,
+        launchFailures,
+        unreportedModelRuns,
+        passRate           : count > 0 ? passed / count : 0,
         stage2Hits,
-        stage2HitRate   : count > 0 ? stage2Hits / count : 0,
+        stage2HitRate      : count > 0 ? stage2Hits / count : 0,
         meanQueryHitRate,
-        stageRates      : {
+        stageRates         : {
             searchPrecededAction  : count > 0 ? stageCount('searchPrecededAction') / count : 0,
             stage2Hit             : count > 0 ? stage2Hits / count : 0,
             decidingDetailRead    : count > 0 ? stageCount('decidingDetailRead') / count : 0,
@@ -250,10 +267,70 @@ function foldMemoryCoreRuns(runs) {
 }
 
 /**
+ * @summary Verifies whether treatment and control trial sets for one task are balanced, complete, and indexed consistently.
+ * @param {Object[]} tRuns
+ * @param {Object[]} cRuns
+ * @returns {String[]} Sorted list of trial-set ineligibility reasons (empty when matched)
+ */
+function checkTrialSetCompatibility(tRuns, cRuns) {
+    const reasons = [];
+
+    if (tRuns.length !== cRuns.length) {
+        reasons.push('trial-count-mismatch');
+    }
+
+    const tHasDeclared = tRuns.map(run => Number.isInteger(run.runs) && run.runs >= 1),
+          cHasDeclared = cRuns.map(run => Number.isInteger(run.runs) && run.runs >= 1),
+          anyDeclared  = tHasDeclared.some(Boolean) || cHasDeclared.some(Boolean);
+
+    if (anyDeclared) {
+        if (!tHasDeclared.every(Boolean) || !cHasDeclared.every(Boolean)) {
+            reasons.push('declared-trial-count-mismatch');
+        } else {
+            const tDeclared = [...new Set(tRuns.map(run => run.runs))],
+                  cDeclared = [...new Set(cRuns.map(run => run.runs))];
+
+            if (tDeclared.length !== 1 || cDeclared.length !== 1 || tDeclared[0] !== cDeclared[0]) {
+                reasons.push('declared-trial-count-mismatch');
+            } else if (tRuns.length !== tDeclared[0] || cRuns.length !== cDeclared[0]) {
+                reasons.push('incomplete-trial-set');
+            }
+        }
+    }
+
+    const tHasRun = tRuns.map(run => Number.isInteger(run.run) && run.run >= 1),
+          cHasRun = cRuns.map(run => Number.isInteger(run.run) && run.run >= 1),
+          anyRun  = tHasRun.some(Boolean) || cHasRun.some(Boolean);
+
+    if (anyRun) {
+        if (!tHasRun.every(Boolean) || !cHasRun.every(Boolean)) {
+            reasons.push('trial-index-mismatch');
+        } else {
+            const tIdx = tRuns.map(run => run.run).sort((a, b) => a - b),
+                  cIdx = cRuns.map(run => run.run).sort((a, b) => a - b);
+
+            if (new Set(tIdx).size !== tIdx.length || new Set(cIdx).size !== cIdx.length) {
+                reasons.push('duplicate-trial-index');
+            } else if (tIdx.length === cIdx.length && tIdx.some((val, i) => val !== cIdx[i])) {
+                reasons.push('trial-index-mismatch');
+            }
+        }
+    }
+
+    return [...new Set(reasons)].sort();
+}
+
+/**
  * @summary Summarizes Memory Core benchmark manifests into within-family arm deltas, deterministic
- * Stage-2 hit-rate breakdowns, and pre-registered exact binomial sign tests over paired tasks
- * (`memory-core-<version>` vs `memory-core-workspace-markdown`, alongside the `memory-core-nothing`
+ * Stage-2 hit-rate breakdowns, pair-eligibility audits, and pre-registered exact binomial sign tests over
+ * paired tasks (`memory-core-<version>` vs `memory-core-workspace-markdown`, alongside the `memory-core-nothing`
  * necessity control). Versioned treatment arms (`1.0.0`, `1.1.0`, ...) are compared independently.
+ *
+ * Pair eligibility requires matching single non-null `corpusSha`, matching single non-null `splitId`,
+ * compatible and complete trial sets, and `comparable !== false` across treatment and control. Failed runs
+ * with `reportedModel: null` attach back to their unambiguous `(harness, requestedModel)` comparison group
+ * so launch failures stay in the intended denominator; when provenance is ambiguous or any pair is ineligible,
+ * mismatches remain visible and the verdict is explicitly withheld (`verdict: 'inconclusive'`).
  * @param {Object[]} manifests
  * @returns {{schema: Number, arms: Object[], comparisons: Object[]}}
  */
@@ -263,35 +340,104 @@ export function summarizeMemoryCore(manifests = []) {
         return {schema: 1, arms: [], comparisons: []};
     }
 
-    const resolveModel = manifest => manifest.reportedModel ?? manifest.model ?? (manifest.requestedModel ? `${manifest.requestedModel} (requested)` : 'unknown'),
-          distinct     = values => [...new Set(values.filter(Boolean))].sort(),
-          byArmCell    = new Map(),
-          byHarnessModel = new Map();
+    const distinct                    = values => [...new Set(values.filter(Boolean))].sort(),
+          confirmedByHarness          = new Map(),
+          confirmedByHarnessRequested = new Map();
 
     for (const manifest of mcManifests) {
-        const harness = manifest.harness ?? 'unknown',
-              model   = resolveModel(manifest),
-              armKey  = [manifest.arm, harness, model].join('\u0000'),
-              hmKey   = [harness, model].join('\u0000');
+        const harness   = manifest.harness ?? 'unknown',
+              confirmed = manifest.reportedModel ?? manifest.model ?? null,
+              requested = manifest.requestedModel ?? null;
 
+        if (confirmed) {
+            if (!confirmedByHarness.has(harness)) confirmedByHarness.set(harness, new Set());
+            confirmedByHarness.get(harness).add(confirmed);
+
+            if (requested) {
+                const hrKey = [harness, requested].join('\u0000');
+                if (!confirmedByHarnessRequested.has(hrKey)) confirmedByHarnessRequested.set(hrKey, new Set());
+                confirmedByHarnessRequested.get(hrKey).add(confirmed);
+            }
+        }
+    }
+
+    const byArmCell                   = new Map(),
+          byHarnessModel              = new Map(),
+          ambiguousByHarnessModel     = new Map(),
+          unattributedByHarness       = new Map();
+
+    const addArmCell = (arm, harness, model, manifest) => {
+        const armKey = [arm, harness, model].join('\u0000');
         if (!byArmCell.has(armKey)) {
             byArmCell.set(armKey, {
-                arm                   : manifest.arm,
-                role                  : resolveMemoryCoreRole(manifest),
-                memoryMode            : manifest.memoryMode ?? null,
-                packageVersion        : manifest.packageVersion ?? null,
-                unsupportedModalities : Array.isArray(manifest.unsupportedModalities) ? [...manifest.unsupportedModalities] : [],
+                arm                  : manifest.arm,
+                role                 : resolveMemoryCoreRole(manifest),
+                memoryMode           : manifest.memoryMode ?? null,
+                packageVersion       : manifest.packageVersion ?? null,
+                unsupportedModalities: Array.isArray(manifest.unsupportedModalities) ? [...manifest.unsupportedModalities] : [],
                 harness,
                 model,
-                runs                  : []
+                runs                 : []
             });
         }
         byArmCell.get(armKey).runs.push(manifest);
+    };
 
+    const addComparisonManifest = (harness, model, manifest) => {
+        const hmKey = [harness, model].join('\u0000');
         if (!byHarnessModel.has(hmKey)) {
             byHarnessModel.set(hmKey, {harness, model, manifests: []});
         }
         byHarnessModel.get(hmKey).manifests.push(manifest);
+    };
+
+    for (const manifest of mcManifests) {
+        const harness   = manifest.harness ?? 'unknown',
+              confirmed = manifest.reportedModel ?? manifest.model ?? null,
+              requested = manifest.requestedModel ?? null;
+
+        if (confirmed) {
+            addArmCell(manifest.arm, harness, confirmed, manifest);
+            addComparisonManifest(harness, confirmed, manifest);
+            continue;
+        }
+
+        if (requested) {
+            const hrKey         = [harness, requested].join('\u0000'),
+                  mappedModels  = confirmedByHarnessRequested.get(hrKey),
+                  harnessModels = confirmedByHarness.get(harness);
+
+            if (mappedModels?.size === 1) {
+                const resolvedModel = [...mappedModels][0];
+                addArmCell(manifest.arm, harness, resolvedModel, manifest);
+                addComparisonManifest(harness, resolvedModel, manifest);
+            } else if (mappedModels?.size > 1) {
+                const fallbackLabel = `${requested} (requested)`;
+                addArmCell(manifest.arm, harness, fallbackLabel, manifest);
+                for (const candidateModel of mappedModels) {
+                    const hmKey = [harness, candidateModel].join('\u0000');
+                    if (!ambiguousByHarnessModel.has(hmKey)) ambiguousByHarnessModel.set(hmKey, []);
+                    ambiguousByHarnessModel.get(hmKey).push(manifest);
+                }
+            } else if (harnessModels?.has(requested)) {
+                addArmCell(manifest.arm, harness, requested, manifest);
+                addComparisonManifest(harness, requested, manifest);
+            } else {
+                const fallbackLabel = `${requested} (requested)`;
+                addArmCell(manifest.arm, harness, fallbackLabel, manifest);
+                addComparisonManifest(harness, fallbackLabel, manifest);
+            }
+            continue;
+        }
+
+        const harnessModels = confirmedByHarness.get(harness);
+        addArmCell(manifest.arm, harness, 'unknown', manifest);
+        if (harnessModels?.size > 0) {
+            if (!unattributedByHarness.has(harness)) unattributedByHarness.set(harness, []);
+            unattributedByHarness.get(harness).push(manifest);
+        } else {
+            addComparisonManifest(harness, 'unknown', manifest);
+        }
     }
 
     const arms = [...byArmCell.values()].map(({runs, ...cell}) => ({
@@ -303,9 +449,10 @@ export function summarizeMemoryCore(manifests = []) {
     const comparisons = [];
 
     for (const {harness, model, manifests: groupManifests} of [...byHarnessModel.values()].sort(byKeys('harness', 'model'))) {
-        const treatmentArms = distinct(
-            groupManifests.filter(m => resolveMemoryCoreRole(m) === 'treatment').map(m => m.arm)
-        );
+        const hmKey         = [harness, model].join('\u0000'),
+              treatmentArms = distinct(
+                  groupManifests.filter(m => resolveMemoryCoreRole(m) === 'treatment').map(m => m.arm)
+              );
         const controlRunsByTask = new Map(),
               nothingRunsByTask = new Map();
 
@@ -336,13 +483,15 @@ export function summarizeMemoryCore(manifests = []) {
                 .filter(taskId => controlRunsByTask.has(taskId))
                 .sort();
 
-            const pairedTasks = [];
+            const pairedTasks           = [],
+                  eligibleTasks         = [],
+                  ineligibleTasks       = [],
+                  eligibleTreatmentRuns = [],
+                  eligibleControlRuns   = [],
+                  eligibleNothingRuns   = [];
+
             let wins   = 0,
                 losses = 0;
-
-            const pairedTreatmentRuns = [],
-                  pairedControlRuns   = [],
-                  pairedNothingRuns   = [];
 
             for (const taskId of pairedTaskIds) {
                 const tRuns     = treatmentRunsByTask.get(taskId),
@@ -350,50 +499,149 @@ export function summarizeMemoryCore(manifests = []) {
                       nRuns     = nothingRunsByTask.get(taskId) || [],
                       treatment = foldMemoryCoreRuns(tRuns),
                       control   = foldMemoryCoreRuns(cRuns),
-                      nothing   = nRuns.length > 0 ? foldMemoryCoreRuns(nRuns) : null,
-                      tSha      = distinct(tRuns.map(r => r.corpusSha))[0] ?? null,
-                      cSha      = distinct(cRuns.map(r => r.corpusSha))[0] ?? null,
-                      splitId   = distinct([...tRuns, ...cRuns].map(r => r.splitId))[0] ?? null;
+                      nothing   = nRuns.length > 0 ? foldMemoryCoreRuns(nRuns) : null;
 
-                pairedTreatmentRuns.push(...tRuns);
-                pairedControlRuns.push(...cRuns);
-                pairedNothingRuns.push(...nRuns);
+                const tShas            = distinct(tRuns.map(r => r.corpusSha)),
+                      cShas            = distinct(cRuns.map(r => r.corpusSha)),
+                      tAllHaveSha      = tRuns.every(r => typeof r.corpusSha === 'string' && r.corpusSha.length > 0),
+                      cAllHaveSha      = cRuns.every(r => typeof r.corpusSha === 'string' && r.corpusSha.length > 0),
+                      corpusShaMatched = tAllHaveSha && cAllHaveSha && tShas.length === 1 && cShas.length === 1 && tShas[0] === cShas[0];
 
-                let outcome = 'tie';
-                if (treatment.passRate > control.passRate) {
-                    outcome = 'win';
-                    wins++;
-                } else if (treatment.passRate < control.passRate) {
-                    outcome = 'loss';
-                    losses++;
+                const tSplits        = distinct(tRuns.map(r => r.splitId)),
+                      cSplits        = distinct(cRuns.map(r => r.splitId)),
+                      tAllHaveSplit  = tRuns.every(r => typeof r.splitId === 'string' && r.splitId.length > 0),
+                      cAllHaveSplit  = cRuns.every(r => typeof r.splitId === 'string' && r.splitId.length > 0),
+                      splitIdMatched = tAllHaveSplit && cAllHaveSplit && tSplits.length === 1 && cSplits.length === 1 && tSplits[0] === cSplits[0];
+
+                const trialReasons      = checkTrialSetCompatibility(tRuns, cRuns),
+                      trialSetMatched   = trialReasons.length === 0,
+                      comparableMatched = tRuns.every(r => r.comparable !== false) && cRuns.every(r => r.comparable !== false);
+
+                const ineligibilityReasons = [...trialReasons];
+
+                if (!tAllHaveSha || !cAllHaveSha) {
+                    ineligibilityReasons.push('missing-corpus-sha');
+                } else if (!corpusShaMatched) {
+                    ineligibilityReasons.push('corpus-sha-mismatch');
                 }
 
-                pairedTasks.push({
-                    task            : taskId,
-                    splitId,
-                    corpusSha       : tSha ?? cSha,
-                    corpusShaMatched: Boolean(tSha && cSha && tSha === cSha),
+                if (!tAllHaveSplit || !cAllHaveSplit) {
+                    ineligibilityReasons.push('missing-split-id');
+                } else if (!splitIdMatched) {
+                    ineligibilityReasons.push('split-id-mismatch');
+                }
+
+                if (!comparableMatched) {
+                    ineligibilityReasons.push('non-comparable-run');
+                }
+
+                if (nRuns.some(r => r.corpusSha !== null && r.corpusSha !== undefined)) {
+                    ineligibilityReasons.push('nothing-arm-has-corpus');
+                }
+
+                if (splitIdMatched && nRuns.some(r => typeof r.splitId === 'string' && r.splitId.length > 0 && r.splitId !== tSplits[0])) {
+                    ineligibilityReasons.push('nothing-split-id-mismatch');
+                }
+
+                const sortedReasons = [...new Set(ineligibilityReasons)].sort(),
+                      eligible      = sortedReasons.length === 0;
+
+                let outcome = 'ineligible';
+                if (eligible) {
+                    eligibleTreatmentRuns.push(...tRuns);
+                    eligibleControlRuns.push(...cRuns);
+                    eligibleNothingRuns.push(...nRuns);
+
+                    if (treatment.passRate > control.passRate) {
+                        outcome = 'win';
+                        wins++;
+                    } else if (treatment.passRate < control.passRate) {
+                        outcome = 'loss';
+                        losses++;
+                    } else {
+                        outcome = 'tie';
+                    }
+                }
+
+                const pairEntry = {
+                    task                : taskId,
+                    splitId             : splitIdMatched ? tSplits[0] : null,
+                    splitIdMatched,
+                    treatmentSplitIds   : tSplits,
+                    controlSplitIds     : cSplits,
+                    corpusSha           : corpusShaMatched ? tShas[0] : null,
+                    corpusShaMatched,
+                    treatmentCorpusShas : tShas,
+                    controlCorpusShas   : cShas,
+                    trialSetMatched,
+                    comparableMatched,
+                    eligible,
+                    ineligibilityReasons: sortedReasons,
                     treatment,
                     control,
                     nothing,
                     outcome
-                });
+                };
+
+                pairedTasks.push(pairEntry);
+                if (eligible) {
+                    eligibleTasks.push(pairEntry);
+                } else {
+                    ineligibleTasks.push(pairEntry);
+                }
             }
+
+            const relevantArms = new Set([treatmentArm, 'memory-core-workspace-markdown', 'memory-core-nothing']),
+                  ambiguousForComparison    = (ambiguousByHarnessModel.get(hmKey) || []).filter(m => relevantArms.has(m.arm)),
+                  unattributedForComparison = (unattributedByHarness.get(harness) || []).filter(m => relevantArms.has(m.arm)),
+                  comparisonSplitIds        = distinct(eligibleTasks.map(item => item.splitId)),
+                  comparisonReasonsSet      = new Set(ineligibleTasks.flatMap(item => item.ineligibilityReasons));
+
+            if (comparisonSplitIds.length > 1) {
+                comparisonReasonsSet.add('mixed-comparison-splits');
+            }
+            if (ambiguousForComparison.length > 0) {
+                comparisonReasonsSet.add('ambiguous-unreported-model-failures');
+            }
+            if (unattributedForComparison.length > 0) {
+                comparisonReasonsSet.add('unattributed-model-failures');
+            }
+
+            const provenanceAmbiguous            = ambiguousForComparison.length > 0 || unattributedForComparison.length > 0,
+                  comparisonIneligibilityReasons = [...comparisonReasonsSet].sort(),
+                  comparisonEligible             = ineligibleTasks.length === 0 && comparisonIneligibilityReasons.length === 0;
 
             const meanOf = values => values.length > 0
                 ? values.reduce((sum, value) => sum + value, 0) / values.length
                 : null;
 
-            const treatmentPassRate = meanOf(pairedTasks.map(item => item.treatment.passRate)),
-                  controlPassRate   = meanOf(pairedTasks.map(item => item.control.passRate)),
-                  nothingRates      = pairedTasks.filter(item => item.nothing !== null).map(item => item.nothing.passRate),
+            const treatmentPassRate = meanOf(eligibleTasks.map(item => item.treatment.passRate)),
+                  controlPassRate   = meanOf(eligibleTasks.map(item => item.control.passRate)),
+                  nothingRates      = eligibleTasks.filter(item => item.nothing !== null).map(item => item.nothing.passRate),
                   nothingPassRate   = meanOf(nothingRates),
                   passRateDelta     = treatmentPassRate !== null && controlPassRate !== null
                       ? Number((treatmentPassRate - controlPassRate).toFixed(12))
                       : null;
 
             const packageVersion        = distinct(treatmentAllRuns.map(r => r.packageVersion))[0] ?? null,
-                  unsupportedModalities = distinct(treatmentAllRuns.flatMap(r => Array.isArray(r.unsupportedModalities) ? r.unsupportedModalities : []));
+                  unsupportedModalities = distinct(treatmentAllRuns.flatMap(r => Array.isArray(r.unsupportedModalities) ? r.unsupportedModalities : [])),
+                  baseSignTest          = exactBinomialSignTest({
+                      wins,
+                      losses,
+                      totalPairedTasks: eligibleTasks.length
+                  }),
+                  signTest              = comparisonEligible
+                      ? {
+                          ...baseSignTest,
+                          eligible: true
+                      }
+                      : {
+                          ...baseSignTest,
+                          eligible         : false,
+                          meetsDeclaredRule: false,
+                          passesBar        : false,
+                          verdict          : 'inconclusive'
+                      };
 
             comparisons.push({
                 harness,
@@ -404,6 +652,16 @@ export function summarizeMemoryCore(manifests = []) {
                 nothingArm           : 'memory-core-nothing',
                 unsupportedModalities,
                 pairedTasks,
+                eligibility          : {
+                    eligible            : comparisonEligible,
+                    totalTasks          : pairedTasks.length,
+                    eligibleTasks       : eligibleTasks.length,
+                    ineligibleTasks     : ineligibleTasks.length,
+                    splitIds            : comparisonSplitIds,
+                    provenanceAmbiguous,
+                    unattributedFailures: ambiguousForComparison.length + unattributedForComparison.length,
+                    reasons             : comparisonIneligibilityReasons
+                },
                 armDelta             : {
                     treatmentPassRate,
                     controlPassRate,
@@ -411,15 +669,11 @@ export function summarizeMemoryCore(manifests = []) {
                     passRateDelta
                 },
                 stage2               : {
-                    treatment: foldMemoryCoreRuns(pairedTreatmentRuns),
-                    control  : foldMemoryCoreRuns(pairedControlRuns),
-                    nothing  : pairedNothingRuns.length > 0 ? foldMemoryCoreRuns(pairedNothingRuns) : null
+                    treatment: foldMemoryCoreRuns(eligibleTreatmentRuns),
+                    control  : foldMemoryCoreRuns(eligibleControlRuns),
+                    nothing  : eligibleNothingRuns.length > 0 ? foldMemoryCoreRuns(eligibleNothingRuns) : null
                 },
-                signTest             : exactBinomialSignTest({
-                    wins,
-                    losses,
-                    totalPairedTasks: pairedTasks.length
-                })
+                signTest
             });
         }
     }
@@ -541,9 +795,12 @@ export function renderMarkdown(rows, pending = [], memoryCore = null) {
         for (const cmp of memoryCore.comparisons) {
             const st     = cmp.signTest,
                   delta  = cmp.armDelta.passRateDelta === null ? 'n/a' : `${cmp.armDelta.passRateDelta >= 0 ? '+' : ''}${(cmp.armDelta.passRateDelta * 100).toFixed(1)}pp`,
-                  s2Pair = `${pct(cmp.stage2.treatment.stage2HitRate)} / ${pct(cmp.stage2.control.stage2HitRate)}`;
+                  s2Pair = `${pct(cmp.stage2.treatment.stage2HitRate)} / ${pct(cmp.stage2.control.stage2HitRate)}`,
+                  paired = cmp.eligibility?.ineligibleTasks > 0
+                      ? `${st.totalPairedTasks}/${cmp.eligibility.totalTasks}`
+                      : String(st.totalPairedTasks);
 
-            lines.push(`| ${cmp.treatmentArm} | ${cmp.controlArm} | ${cmp.harness} | ${cmp.model} | ${st.totalPairedTasks} | ` +
+            lines.push(`| ${cmp.treatmentArm} | ${cmp.controlArm} | ${cmp.harness} | ${cmp.model} | ${paired} | ` +
                 `${st.wins}/${st.losses}/${st.ties} | ${delta} | ${s2Pair} | ${pct(cmp.armDelta.nothingPassRate)} | ` +
                 `${st.pValue.toFixed(5)} | ${st.verdict} |`);
         }
