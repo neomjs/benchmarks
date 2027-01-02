@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/neo-benchmark-contracts.yml'
+      - 'agent-benchmarks/**'
       - 'apps/bigData/neo/**'
       - 'apps/interactive-benchmark-neo/**'
       - 'apps/suites/**'
@@ -27,6 +28,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run test:verify-agent-results
+      - run: npm run test:reproduce-wrapper
       - run: npm run test:shared-floor
       - run: npm run test:first-readable-helpers
       - run: npm run test:canvas-grid:contracts
