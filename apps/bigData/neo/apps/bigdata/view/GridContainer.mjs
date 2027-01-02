@@ -3,6 +3,7 @@ import Button            from '../../../node_modules/neo.mjs/src/button/Base.mjs
 import MainStore         from '../MainStore.mjs';
 
 /**
+ * @summary Big Data benchmark grid container whose columns synchronize with Data Worker row loads.
  * @class BigData.view.GridContainer
  * @extends Neo.grid.Container
  */
@@ -42,12 +43,43 @@ class GridContainer extends BaseGridContainer {
     }
 
     /**
-     * Triggered after the amountColumns config got changed
+     * @summary Applies initial columns immediately and defers runtime column swaps until the Data Worker returns the new rows.
      * @param {Number} value
      * @param {Number} oldValue
      * @protected
      */
     afterSetAmountColumns(value, oldValue) {
+        let me = this;
+
+        if (oldValue === undefined) {
+            me.columns = me.buildColumns(value)
+        }
+
+        me.store.amountColumns = value
+    }
+
+    /**
+     * @summary Subscribes to store `columnsChange` notifications so column definitions update atomically with incoming Data Worker rows.
+     * @param {Neo.data.Store} value
+     * @param {Neo.data.Store} oldValue
+     * @protected
+     */
+    afterSetStore(value, oldValue) {
+        super.afterSetStore(value, oldValue);
+
+        let me = this;
+
+        oldValue?.un('columnsChange', me.onStoreColumnsChange, me);
+        value   ?.on('columnsChange', me.onStoreColumnsChange, me)
+    }
+
+    /**
+     * @summary Builds the column definitions for the requested column count.
+     * @param {Number} amountColumns
+     * @returns {Object[]}
+     * @protected
+     */
+    buildColumns(amountColumns) {
         let i       = 7,
             columns = [
                 {type: 'index', dataField: 'id', text: '#', width: 60},
@@ -63,7 +95,7 @@ class GridContainer extends BaseGridContainer {
                 {type: 'progress',       dataField: 'progress', text: 'Progress', width: 150}
             ];
 
-        for (; i <= value; i++) {
+        for (; i <= amountColumns; i++) {
             columns.push({dataField: 'number' + i, text: 'Number ' + i})
         }
 
@@ -76,9 +108,17 @@ class GridContainer extends BaseGridContainer {
             }
         }
 
-        this.columns = columns;
+        return columns
+    }
 
-        this.store.amountColumns = value;
+    /**
+     * @summary Replaces grid columns right before the store commits rows generated for a new column count.
+     * @param {Object} data
+     * @param {Number} data.amountColumns
+     * @protected
+     */
+    onStoreColumnsChange({amountColumns}) {
+        this.columns = this.buildColumns(amountColumns)
     }
 }
 
