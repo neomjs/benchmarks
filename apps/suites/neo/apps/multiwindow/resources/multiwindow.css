@@ -1,0 +1,44 @@
+.multiwindow-viewport,
+.multiwindow-detail-viewport {
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+}
+
+.multiwindow-toolbar,
+.multiwindow-summary-bar {
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+    flex: 0 0 48px;
+    gap: 8px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.multiwindow-badge-caption {
+    color: #9aa4b2;
+    font-size: 12px;
+    margin-left: 6px;
+}
+
+.multiwindow-badge-value {
+    color: #e6edf3;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.multiwindow-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.multiwindow-grid .neo-grid-header-toolbar {
+    height: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    box-sizing: border-box;
+}

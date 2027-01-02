@@ -1,0 +1,80 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: #181d1f;
+  color: #e6edf3;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.multiwindow-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.multiwindow-toolbar,
+.multiwindow-summary-bar {
+  display: flex;
+  height: 48px;
+  min-height: 48px;
+  max-height: 48px;
+  flex: 0 0 48px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  background: #222628;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.multiwindow-toolbar button {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  background: #2d3336;
+  color: #e6edf3;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.multiwindow-toolbar button:hover {
+  background: #394145;
+}
+
+.multiwindow-spacer {
+  flex: 1 1 auto;
+}
+
+.multiwindow-badge-caption {
+  color: #9aa4b2;
+  font-size: 12px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.multiwindow-badge-value {
+  color: #e6edf3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.multiwindow-grid-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}

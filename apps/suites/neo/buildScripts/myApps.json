@@ -28,6 +28,7 @@
         }
     },
     "apps": [
-        "CanvasGrid"
+        "CanvasGrid",
+        "MultiWindow"
     ]
 }
