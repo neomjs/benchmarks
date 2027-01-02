@@ -431,3 +431,60 @@ LIVE_STREAM_PAIRS=1 ALLOW_BUSY_HOST=1 npm run test:live-stream
 | `LIVE_STREAM_MAX_LOAD` | `4` | Pre-run 1-minute host load threshold (publication still enforces `<= Math.min(LIVE_STREAM_MAX_LOAD, 4)`) |
 | `LIVE_STREAM_ALLOW_BUSY_HOST` / `ALLOW_BUSY_HOST` | `0` | Set `1` to run exploratory checks on a busy host (stamps receipt `NON-PUBLISHABLE`) |
 | `LIVE_STREAM_OUTPUT_DIR` | `test-results/live-stream` | Output directory for `live-stream-receipt.{json,md}` and `live-stream-details.json` |
+
+## 8. Local-First Cold-Restart & Offline IndexedDB Benchmark
+
+This suite runs on the shared benchmark floor (`tests/utils/static-server.mjs`, `tests/utils/stats.mjs`, `tests/utils/receipt-writer.mjs`, `tests/utils/browser-test-helpers.mjs`, `apps/suites/neo/`, `apps/suites/react/`, and `apps/suites/shared/localFirst/`). Under the current full-dataset cold load, **React wins the cold start** while both apps wait until all 50,000 rows are read from IndexedDB before painting — painting the first ~40 viewport rows first is the next step for both sides. Both production comparators share an identical deterministic **50,000-row** editable dataset, identical IndexedDB schema and explicit `{durability: 'strict'}` write transactions (`apps/suites/shared/localFirst/idbHelpers.mjs`), `32px` row / `48px` toolbar geometry with `36px` configured header height (`36px` rendered on Neo, `37px` on React with AG Grid's `1px` border) at `1280×720` (`apps/suites/shared/localFirst/dataset.mjs`), matched build-time explicit precache Service Worker shells (`apps/suites/shared/localFirst/generatePrecache.mjs`), row-exact DOM checks, and the unified post-paint `installAfterPaintStampInBrowser()` / `stampAfterPaint` clock (`apps/suites/shared/localFirst/offlineClient.mjs`):
+
+- **Neo.mjs (`apps/suites/neo/apps/localfirst/`)**: `neo.mjs@14.3.0` (`dist/production`, `useVdomWorker: false`, `useInternalId: false`), executing IndexedDB snapshot hydration and incremental keyed `{durability: 'strict'}` edit transactions inside `Neo.worker.Data` paired with a Turbo Mode `Neo.grid.Container`.
+- **React + Modular AG Grid (`apps/suites/react/apps/localFirst/`)**: React `19.1.1` + AG Grid Community `36.2.0` + Vite `7.1.2` built through its own dedicated Vite config (`apps/suites/react/apps/localFirst/vite.config.mjs` -> `apps/suites/react/dist/localFirst`) registering only the 3 AG Grid Community modules it uses (`ClientSideRowModelModule`, `ClientSideRowModelApiModule`, `RowApiModule`; `animateRows={false}`, explicit `rowHeight={32}`, `headerHeight={36}`, `getRowId`, single batched `applyTransaction({ update })`), executing the identical `{durability: 'strict'}` IndexedDB transactions on the browser main thread.
+
+### Install and Build Both Production Comparators
+
+```bash
+npm --prefix apps/suites/neo ci
+npm --prefix apps/suites/react ci
+npm run build:local-first
+```
+
+`npm run build:local-first` runs `build:suites:neo`, `build:suites:react` (including the isolated `apps/suites/react/apps/localFirst/vite.config.mjs` bundle), and `node apps/suites/shared/localFirst/generatePrecache.mjs` to emit explicit precache manifests, Service Workers, probe workers, and uncached online-control targets into `apps/suites/neo/dist/production` and `apps/suites/react/dist/localFirst`.
+
+### Run Contracts and Paired Local-First Suite
+
+Fast zero-network contract verification:
+
+```bash
+npm run test:shared-floor
+npm run test:local-first:contracts
+```
+
+Publishable paired local-first benchmark (5 alternating pairs, fresh persistent Chromium profile per arm, isolated warm-up enabled, quiet-host guard refusing 1-minute load average `> 4`):
+
+```bash
+npm run test:local-first
+```
+
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the suite's publication conditions (at least 5 complete pairs, warm-up enabled, and 1-minute host load average `<= 4` as well as within any stricter `LOCAL_FIRST_MAX_LOAD`) are not met:
+
+```bash
+LOCAL_FIRST_PAIRS=2 ALLOW_BUSY_HOST=1 npm run test:local-first
+```
+
+For each scheduled arm step in `buildAlternatingOrder(pairs, {warmup})`, `tests/suites/local-first.spec.mjs`:
+1. Runs an isolated discarded warm-up cycle in a separate temporary Chromium profile when `warmup` is enabled.
+2. Serves the production build via `tests/utils/static-server.mjs` (`Cache-Control: no-store`), verifies the explicit precache Service Worker controller has cached every asset in `localfirst-precache-manifest.json`, verifies production topology and pinned framework versions (`assertMatchingFrameworkVersions`), seeds 50,000 rows + 25 keyed `{durability: 'strict'}` edits, and closes the persistent Chromium context completely.
+3. Stops the fixture HTTP origin server completely and independently verifies TCP/HTTP unreachability from Node before relaunching Chromium.
+4. Relaunches a fresh persistent Chromium process offline (`setOffline(true)` with the origin stopped), measures Cold Offline Time-to-Usable via `MutationObserver` + `stampAfterPaint()` (post-paint `MessageChannel` task), IndexedDB read/merge latency stopped only once all 50,000 rows have arrived where the grid reads them (in `Neo.worker.App` after Data Worker transfer on Neo; on the main thread on React), W3C main-thread Long Tasks (`observerActive: true`), continuous `requestAnimationFrame` intervals (`p50` / `p95` / `max`), live DOM geometry parity (`rowHeightPx`, `headerHeightPx`, `visibleRows`), and row-exact DOM attributes (`data-record-id="1"` on Neo, `row-id="1"` on React), verifying all 25 persisted edits recover in both live store and IndexedDB plus tail row 50,000 scroll verification.
+5. Measures 25 sequential offline keyed edits using `runSequentialPaintedEdits` and `stampAfterPaint()`: each edit arms a `MutationObserver` before dispatch, commits with `{durability: 'strict'}`, verifies the exact target row cell (rows 1..10) and status bar, and awaits `stampAfterPaint()` before issuing the next edit so both Neo and React paint all 25/25 distinct states (alongside Long Tasks and rAF intervals), verifying all 38 distinct edited rows intact. Because each edit waits for a frame, both arms end near `25 × 16.67 ms` and the 25-edit total cannot tell them apart once edits finish within one frame. Differences within `<= 1 ms` are scored as ties rather than wins or losses.
+6. Runs untimed negative uncached probes outside the timed windows across `Document`, `ServiceWorker`, `DedicatedWorker`, `SharedWorker`, and live Neo workers (`Neo.worker.App` / `Neo.worker.Data`), asserting zero uncached network reachability.
+7. Restarts the fixture origin on the exact same port and runs a separate post-reconnect recovery control (verifying all 50,000 rows, 38 distinct edited rows, and HTTP 200 online control status), reported independently from `coldOfflineUsable`.
+
+Honest paired receipts are written via `writeReceipt` to gitignored `test-results/local-first/local-first-receipt.json`, `test-results/local-first/local-first-receipt.md`, and `test-results/local-first/local-first-details.json` (override with `LOCAL_FIRST_OUTPUT_DIR`). All regressions and wins (including React's cold-start lead under the current full-50k load and the first-~40-viewport-rows next step) appear up front in the first paragraph and primary table; never commit busy-host runs as publishable results.
+
+| Variable | Default | Effect |
+| :--- | :--- | :--- |
+| `LOCAL_FIRST_PAIRS` | `5` | Number of alternating fresh-browser pairs (`< 5` stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_WARMUP` | `true` | Set `0`/`false`/`no` to disable isolated warm-up (stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_MAX_LOAD` | `4` | Pre-run 1-minute load-average ceiling (publication always caps at `<= 4`) |
+| `LOCAL_FIRST_ALLOW_BUSY_HOST` / `ALLOW_BUSY_HOST` | `false` | Set `1`/`true`/`yes` for exploratory runs on busy hosts (stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_OUTPUT_DIR` | `test-results/local-first` | Output directory for JSON/Markdown receipts and detailed pair telemetry |

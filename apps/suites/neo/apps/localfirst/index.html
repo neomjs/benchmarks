@@ -1,0 +1,85 @@
+<!DOCTYPE HTML>
+<html lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta charset="UTF-8">
+    <title>Local-First IndexedDB Benchmark (Neo.mjs)</title>
+    <link rel="stylesheet" href="./resources/localfirst.css">
+</head>
+<body>
+    <script type="module">
+        import {
+            callServiceWorker,
+            probeDocumentAndCommonWorkers,
+            registerLocalFirstServiceWorker,
+            runSequentialPaintedEdits
+        } from '../../localfirst-offline-client.mjs';
+
+        const probeWorkerUrl = '../../localfirst-probe-worker.js';
+
+        registerLocalFirstServiceWorker('../../localfirst-sw.js', '../../');
+
+        async function waitForBridge(timeoutMs = 30000) {
+            const start = performance.now();
+
+            while (performance.now() - start < timeoutMs) {
+                const bridge = globalThis.LocalFirst?.BenchmarkBridge;
+                if (bridge?.getState) {
+                    return bridge;
+                }
+                await new Promise(resolve => setTimeout(resolve, 15));
+            }
+
+            throw new Error('Timed out waiting for LocalFirst.BenchmarkBridge remote registration');
+        }
+
+        window.__localFirstApi = {
+            arm: 'neo',
+            async seedDataset(count = 50000) {
+                const bridge = await waitForBridge();
+                return bridge.seedDataset({count});
+            },
+            async applyEdits(edits) {
+                const bridge = await waitForBridge();
+                return bridge.applyEdits({edits});
+            },
+            async applySequentialEdits(edits) {
+                const bridge = await waitForBridge();
+                const timing = await runSequentialPaintedEdits({
+                    arm            : 'neo',
+                    edits,
+                    applySingleEdit: edit => bridge.applySingleEdit({edit})
+                });
+                const state  = await bridge.getState({});
+
+                return {
+                    ...state,
+                    ...timing
+                };
+            },
+            async getRowsByIds(ids, options = {}) {
+                const bridge = await waitForBridge();
+                return bridge.getRowsByIds({
+                    fromIndexedDb: Boolean(options.fromIndexedDb),
+                    ids
+                });
+            },
+            async getState() {
+                const bridge = await waitForBridge();
+                return bridge.getState({});
+            },
+            async getPrecacheStatus() {
+                return callServiceWorker({type: 'getPrecacheStatus'});
+            },
+            async probeOfflineGlobals(baseProbeUrl) {
+                const results      = await probeDocumentAndCommonWorkers({baseProbeUrl, probeWorkerUrl});
+                const bridge       = await waitForBridge();
+                const workerProbes = await bridge.probeWorkers({baseUrl: baseProbeUrl});
+                results.push(...workerProbes);
+                return results;
+            }
+        };
+    </script>
+    <script src="../../src/MicroLoader.mjs" type="module"></script>
+</body>
+</html>

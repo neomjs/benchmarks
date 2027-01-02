@@ -1,0 +1,60 @@
+html,
+body,
+#root {
+    background-color: #16181d;
+    color: #e6ebf2;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    width: 100%;
+}
+
+.localfirst-viewport {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+}
+
+.localfirst-header {
+    align-items: center;
+    background-color: #1f2430;
+    border-bottom: 1px solid #303747;
+    box-sizing: border-box;
+    display: flex;
+    flex: 0 0 48px;
+    font-size: 13px;
+    gap: 16px;
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+    justify-content: space-between;
+    padding: 0 16px;
+}
+
+.localfirst-title {
+    color: #f3f6fb;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.localfirst-meta {
+    color: #a9b4c7;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.localfirst-grid-wrapper {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.localfirst-grid-wrapper .ag-root-wrapper {
+    border: 0;
+    border-radius: 0;
+}

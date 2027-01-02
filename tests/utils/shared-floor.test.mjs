@@ -19,6 +19,7 @@ import {
     collectFrameworkVersions,
     collectHostMetadata,
     findFrameworkVersionMismatches,
+    formatLoadAvg,
     formatReceiptMarkdown,
     frameActivityMetrics,
     isTruthyEnv,
@@ -366,10 +367,27 @@ describe('tests/utils/stats.mjs', () => {
         assert.equal(medianDisagrees.winner, null);
         assert.equal(medianDisagrees.winnerReason, 'median-pair-disagreement');
 
+        // Optional tieTolerance treats sub-tolerance timing jitter as tie while keeping larger deltas decisive
+        const jitterTie = pairedComparisonSummary(
+            [{neo: 16.65, react: 16.70}, {neo: 16.65, react: 16.70}],
+            {plannedPairs: 2, lowerIsBetter: true, unit: 'ms', label: 'Frame jitter', tieTolerance: 1}
+        );
+        assert.equal(jitterTie.winner, 'tie');
+        assert.equal(jitterTie.winnerReason, 'tie');
+        assert.deepEqual(jitterTie.pairWins, {neo: 0, react: 0, ties: 2});
+
+        const clearLead = pairedComparisonSummary(
+            [{neo: 14.0, react: 18.0}, {neo: 14.5, react: 18.5}],
+            {plannedPairs: 2, lowerIsBetter: true, unit: 'ms', label: 'Clear lead', tieTolerance: 1}
+        );
+        assert.equal(clearLead.winner, 'neo');
+        assert.deepEqual(clearLead.pairWins, {neo: 2, react: 0, ties: 0});
+
         // Invalid inputs throw
         assert.throws(() => pairedComparisonSummary('not-an-array'), TypeError);
         assert.throws(() => pairedComparisonSummary([10, 20]), TypeError);
         assert.throws(() => pairedComparisonSummary([{neo: 1, react: 2}], {plannedPairs: 0}), RangeError);
+        assert.throws(() => pairedComparisonSummary([{neo: 1, react: 2}], {tieTolerance: -0.1}), RangeError);
     });
 
     it('builds exact alternating run order matching run-paired-big-data.mjs with warmup flag', () => {
@@ -866,16 +884,23 @@ describe('apps/suites/react/vite.config.mjs multi-entry discovery', () => {
             assert.deepEqual(discoverSuiteInputs(dir), {});
             assert.deepEqual(buildSuiteViteConfig({rootDir: dir}).build.rollupOptions, {});
 
-            // Populate two suite apps + one non-entry directory + one dot-directory
-            const canvasHtml = path.join(dir, 'apps', 'canvas-grid', 'index.html');
-            const streamHtml = path.join(dir, 'apps', 'live-stream', 'index.html');
+            // Populate two suite apps + one isolated-config app + one non-entry directory + one dot-directory
+            const canvasHtml   = path.join(dir, 'apps', 'canvas-grid', 'index.html');
+            const streamHtml   = path.join(dir, 'apps', 'live-stream', 'index.html');
+            const isolatedHtml = path.join(dir, 'apps', 'isolated-suite', 'index.html');
             await fs.mkdir(path.dirname(canvasHtml), {recursive: true});
             await fs.mkdir(path.dirname(streamHtml), {recursive: true});
+            await fs.mkdir(path.dirname(isolatedHtml), {recursive: true});
             await fs.mkdir(path.join(dir, 'apps', 'shared-lib'), {recursive: true});
             await fs.mkdir(path.join(dir, 'apps', '.hidden'), {recursive: true});
             await fs.writeFile(canvasHtml, '<!doctype html><title>Canvas</title>', 'utf8');
             await fs.writeFile(streamHtml, '<!doctype html><title>Stream</title>', 'utf8');
+            await fs.writeFile(isolatedHtml, '<!doctype html><title>Isolated</title>', 'utf8');
+            await fs.writeFile(path.join(path.dirname(isolatedHtml), 'vite.config.mjs'), 'export default {};\n', 'utf8');
             await fs.writeFile(path.join(dir, 'apps', '.hidden', 'index.html'), '<!doctype html>', 'utf8');
+
+            assert.equal(formatLoadAvg([1, 2.345, 3]), '1.00 / 2.35 / 3.00');
+            assert.equal(formatLoadAvg(null), '—');
 
             const discovered = discoverSuiteInputs(dir);
             assert.deepEqual(discovered, {

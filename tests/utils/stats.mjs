@@ -170,6 +170,7 @@ function isFiniteNumber(value) {
  * @param {Boolean} [options.lowerIsBetter=true] True for latency/memory/blocking metrics; false for FPS/throughput.
  * @param {String} [options.unit='ms'] Display unit label.
  * @param {String} [options.label=''] Metric display name.
+ * @param {Number} [options.tieTolerance=0] Non-negative absolute tolerance within which differences count as ties (neither a win nor a loss).
  * @returns {{
  *   label: String,
  *   unit: String,
@@ -191,7 +192,8 @@ export function pairedComparisonSummary(pairSamples, {
     plannedPairs,
     lowerIsBetter = true,
     unit          = 'ms',
-    label         = ''
+    label         = '',
+    tieTolerance  = 0
 } = {}) {
     if (!Array.isArray(pairSamples)) {
         throw new TypeError('pairedComparisonSummary requires an array of {neo, react} pair objects.');
@@ -200,6 +202,9 @@ export function pairedComparisonSummary(pairSamples, {
     const targetPairs = plannedPairs === undefined ? pairSamples.length : plannedPairs;
     if (plannedPairs !== undefined && (!Number.isSafeInteger(plannedPairs) || plannedPairs < 1)) {
         throw new RangeError(`plannedPairs must be a positive integer, got ${plannedPairs}.`);
+    }
+    if (typeof tieTolerance !== 'number' || !Number.isFinite(tieTolerance) || tieTolerance < 0) {
+        throw new RangeError(`tieTolerance must be a non-negative finite number, got ${tieTolerance}.`);
     }
 
     const completeNeo   = [];
@@ -223,7 +228,7 @@ export function pairedComparisonSummary(pairSamples, {
             completeNeo.push(entry.neo);
             completeReact.push(entry.react);
 
-            if (entry.neo === entry.react) {
+            if (Math.abs(entry.neo - entry.react) <= tieTolerance) {
                 pairTies++;
             } else if (lowerIsBetter ? entry.neo < entry.react : entry.neo > entry.react) {
                 neoAhead++;
@@ -272,7 +277,7 @@ export function pairedComparisonSummary(pairSamples, {
     }
 
     if (complete && neo.median !== null && react.median !== null) {
-        if (neo.median === react.median) {
+        if (Math.abs(neo.median - react.median) <= tieTolerance) {
             winner       = 'tie';
             winnerReason = 'tie';
         } else {
