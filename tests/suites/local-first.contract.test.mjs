@@ -41,6 +41,7 @@ import {
     DEFAULT_LOCAL_FIRST_OUTPUT_REL_DIR,
     LOCAL_FIRST_COLD_START_OPENING_NOTE,
     LOCAL_FIRST_PUBLICATION_POLICY,
+    LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS,
     buildLocalFirstReceipt,
     checkLocalFirstQuietHost,
     resolveLocalFirstRunConfig
@@ -659,6 +660,13 @@ describe('local-first shared-floor workspace wiring, modular React bundle, and d
         );
         assert.match(neoIdbSrc, /createLocalFirstIdbAdapter/);
 
+        const neoBridgeSrc = fs.readFileSync(
+            path.join(repoRoot, 'apps/suites/neo/apps/localfirst/BenchmarkBridge.mjs'),
+            'utf8'
+        );
+        assert.match(neoBridgeSrc, /const hydrateStart\s*=\s*performance\.now\(\)/);
+        assert.match(neoBridgeSrc, /me\.lastStorageMs\s*=\s*Number\(\(performance\.now\(\)\s*-\s*hydrateStart\)\.toFixed\(2\)\)/);
+
         const receiptHelperSrc = fs.readFileSync(
             path.join(repoRoot, 'tests/suites/local-first-receipt.mjs'),
             'utf8'
@@ -763,9 +771,23 @@ describe('local-first receipt publication policy and honest cold-start wording',
         assert.match(firstParagraph, /Cold offline Time-to-Usable \(post-paint\)/);
         assert.match(firstParagraph, /50,000 rows/);
         assert.match(firstParagraph, /~40 viewport rows/);
+        assert.match(firstParagraph, /25 × 16\.67 ms/);
         assert.doesNotMatch(lowLoad.markdown, /screen-verified/i);
         assert.doesNotMatch(lowLoad.markdown, /final `requestAnimationFrame` paint/i);
         assert.match(lowLoad.markdown, /## Losses & Regressions/);
+
+        const subMsDiff = pairedComparisonSummary(
+            [{neo: 16.65, react: 16.70}, {neo: 16.65, react: 16.70}],
+            {
+                label        : 'Per-edit offline latency median (post-paint)',
+                unit         : 'ms',
+                lowerIsBetter: true,
+                plannedPairs : 2,
+                tieTolerance : LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS
+            }
+        );
+        assert.equal(subMsDiff.winner, 'tie');
+        assert.deepEqual(subMsDiff.pairWins, {neo: 0, react: 0, ties: 2});
 
         const ceiling = evaluatePolicyScenario({loadBefore: [4.0, 3.8, 3.5], loadAfter: [4.0, 3.9, 3.6]});
         assert.equal(ceiling.receipt.publishable, true);

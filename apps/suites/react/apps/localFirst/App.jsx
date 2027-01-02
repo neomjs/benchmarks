@@ -48,8 +48,8 @@ function publishRuntimeVersions() {
 
 /**
  * @summary React 19 + modular AG Grid Community + Main-Thread IndexedDB Local-First comparator app sharing
- * identical dataset, strict IndexedDB transactions, 32px row / 36px header / 48px toolbar geometry, and
- * post-paint sequential edit timing with Neo.mjs.
+ * identical dataset, strict IndexedDB transactions, 32px row / 48px toolbar geometry (36px configured header,
+ * 37px rendered with AG Grid's 1px border), and post-paint sequential edit timing with Neo.mjs.
  * @returns {JSX.Element}
  */
 function App() {

@@ -46,6 +46,7 @@ import {
     summarizeSamples
 } from '../utils/stats.mjs';
 import {
+    LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS,
     buildLocalFirstReceipt,
     checkLocalFirstQuietHost,
     resolveLocalFirstRunConfig
@@ -979,12 +980,13 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
                 uncachedOfflineProbes            : probeResults
             },
             coldOfflineUsable: {
-                passed              : true,
-                timeToUsableMs      : coldPaint.postPaintMs,
-                domValidMs          : coldPaint.domValidMs,
-                wasInFrame          : coldPaint.wasInFrame,
-                storageReadMs       : offlineState.lastStorageMs,
-                recoveredRowCount   : offlineState.rowCount,
+                passed                 : true,
+                timeToUsableMs         : coldPaint.postPaintMs,
+                domValidMs             : coldPaint.domValidMs,
+                wasInFrame             : coldPaint.wasInFrame,
+                storageReadMs          : offlineState.lastStorageMs,
+                dataWorkerStorageReadMs: offlineState.lastDataWorkerStorageMs ?? null,
+                recoveredRowCount      : offlineState.rowCount,
                 verifiedEdits       : initialKeyedEdits.length,
                 expectedEdits       : initialKeyedEdits.length,
                 tailRowRenderedInDom: true,
@@ -1130,7 +1132,7 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
                 extract      : r => r.coldOfflineUsable.timeToUsableMs
             },
             {
-                label        : 'Cold offline IDB read & merge',
+                label        : 'Cold offline IDB read, merge & arrival at grid',
                 unit         : 'ms',
                 lowerIsBetter: true,
                 extract      : r => r.coldOfflineUsable.storageReadMs
@@ -1194,7 +1196,8 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
                 label        : spec.label,
                 unit         : spec.unit,
                 lowerIsBetter: spec.lowerIsBetter,
-                plannedPairs : runConfig.pairs
+                plannedPairs : runConfig.pairs,
+                tieTolerance : LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS
             }
         ));
 
@@ -1231,12 +1234,13 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
             observedVersions,
             notes           : [
                 `Dataset & strict IndexedDB commits: ${datasetSize.toLocaleString('en-US')} deterministic rows, ${initialKeyedEdits.length} online pre-restart keyed edits + ${rapidOfflineEdits.length} sequential offline keyed edits (38 distinct edited rows verified across both live store and IndexedDB) across ${runConfig.pairs} alternating fresh persistent-profile pairs (warmup=${runConfig.warmup}). Every IndexedDB readwrite transaction on both Neo and React uses explicit {durability: '${IDB_WRITE_OPTIONS.durability}'}.`,
-                `Post-paint end-of-clock parity (installAfterPaintStampInBrowser / stampAfterPaint): cold start, every single edit, and the end of the 25-edit sequence stop strictly after browser paint via a MessageChannel task queued right after the committed frame paints (avoiding a +1 frame penalty when DOM mutations flush inside rAF). Every edit in the 25-edit sequence awaits stampAfterPaint before dispatching the next edit so both Neo and React paint all 25/25 distinct states.`,
+                `Cold offline IDB read, merge & arrival at grid: stops only once all 50,000 rows have arrived where the grid reads them (in Neo.worker.App after Data Worker IDB read, merge, and structured-clone transfer on Neo; on the main thread on React). Differences within <= ${LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS} ms are scored as ties (neither a win nor a loss).`,
+                `Post-paint end-of-clock parity (installAfterPaintStampInBrowser / stampAfterPaint): cold start, every single edit, and the end of the 25-edit sequence stop strictly after browser paint via a MessageChannel task queued right after the committed frame paints (avoiding a +1 frame penalty when DOM mutations flush inside rAF). Every edit in the 25-edit sequence awaits stampAfterPaint before dispatching the next edit so both Neo and React paint all 25/25 distinct states; because each edit waits for a frame (~25 x 16.67 ms), the 25-edit total cannot tell the two arms apart once edits complete within one frame.`,
                 `Row-exact DOM checks: visible rows 1..10 are checked strictly on their exact target row cell (Neo .neo-grid-row[data-record-id="<id>"] .neo-grid-cell[data-field="notes"] vs React .ag-row[row-id="<id>"] .ag-cell[col-id="notes"]) with zero fallback to other rows.`,
                 `Dedicated React Local-First bundle: built via apps/suites/react/apps/localFirst/vite.config.mjs into apps/suites/react/dist/localFirst registering only ClientSideRowModelModule, ClientSideRowModelApiModule, and RowApiModule (no shared AllCommunityModule bundle).`,
                 `Origin-stopped offline isolation: fixture HTTP server stopped completely and independently verified TCP/HTTP unreachable from Node before every offline browser relaunch; untimed negative uncached probes failed 6/6 on Neo (Document, ServiceWorker, DedicatedWorker, SharedWorker, Neo.worker.App, Neo.worker.Data) and 4/4 on React (Document, ServiceWorker, DedicatedWorker, SharedWorker).`,
                 `Separate post-reconnect recovery control: fixture origin restarted on the identical port after every offline phase; all 50,000 rows and 38 distinct edited rows recovered intact with HTTP 200 online control status, reported independently from coldOfflineUsable.`,
-                `Viewport & DOM parity (${VIEWPORT.width}x${VIEWPORT.height}): Neo rowHeight=${neoParity.rowHeightPx}px, headerHeight=${neoParity.headerHeightPx}px, visibleRows=${neoParity.visibleRows}; React rowHeight=${reactParity.rowHeightPx}px, headerHeight=${reactParity.headerHeightPx}px, visibleRows=${reactParity.visibleRows}.`
+                `Viewport & DOM parity (${VIEWPORT.width}x${VIEWPORT.height}): rowHeight=${neoParity.rowHeightPx}px and visibleRows=${neoParity.visibleRows} matched across both arms; configured headerHeight=${GRID_LAYOUT.headerHeight}px renders at ${neoParity.headerHeightPx}px on Neo and ${reactParity.headerHeightPx}px on React (including AG Grid's 1px bottom border).`
             ]
         });
 

@@ -367,10 +367,27 @@ describe('tests/utils/stats.mjs', () => {
         assert.equal(medianDisagrees.winner, null);
         assert.equal(medianDisagrees.winnerReason, 'median-pair-disagreement');
 
+        // Optional tieTolerance treats sub-tolerance timing jitter as tie while keeping larger deltas decisive
+        const jitterTie = pairedComparisonSummary(
+            [{neo: 16.65, react: 16.70}, {neo: 16.65, react: 16.70}],
+            {plannedPairs: 2, lowerIsBetter: true, unit: 'ms', label: 'Frame jitter', tieTolerance: 1}
+        );
+        assert.equal(jitterTie.winner, 'tie');
+        assert.equal(jitterTie.winnerReason, 'tie');
+        assert.deepEqual(jitterTie.pairWins, {neo: 0, react: 0, ties: 2});
+
+        const clearLead = pairedComparisonSummary(
+            [{neo: 14.0, react: 18.0}, {neo: 14.5, react: 18.5}],
+            {plannedPairs: 2, lowerIsBetter: true, unit: 'ms', label: 'Clear lead', tieTolerance: 1}
+        );
+        assert.equal(clearLead.winner, 'neo');
+        assert.deepEqual(clearLead.pairWins, {neo: 2, react: 0, ties: 0});
+
         // Invalid inputs throw
         assert.throws(() => pairedComparisonSummary('not-an-array'), TypeError);
         assert.throws(() => pairedComparisonSummary([10, 20]), TypeError);
         assert.throws(() => pairedComparisonSummary([{neo: 1, react: 2}], {plannedPairs: 0}), RangeError);
+        assert.throws(() => pairedComparisonSummary([{neo: 1, react: 2}], {tieTolerance: -0.1}), RangeError);
     });
 
     it('builds exact alternating run order matching run-paired-big-data.mjs with warmup flag', () => {

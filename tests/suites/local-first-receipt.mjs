@@ -35,12 +35,21 @@ export const LOCAL_FIRST_PUBLICATION_POLICY = Object.freeze({
 });
 
 /**
- * @summary Honest opening-paragraph context explaining the current full-50k cold-start bottleneck on both arms
- * and naming viewport-first painting as the next optimization step for both comparators.
+ * @summary Absolute timing tolerance (in ms) within which paired latency differences in the Local-First
+ * suite are scored as ties rather than spurious sub-millisecond wins or losses.
+ * @type {Number}
+ */
+export const LOCAL_FIRST_TIMING_TIE_TOLERANCE_MS = 1;
+
+/**
+ * @summary Honest opening-paragraph context explaining the current full-50k cold-start bottleneck on both arms,
+ * naming viewport-first painting as the next optimization step for both comparators, and disclosing that the
+ * 25 sequential frame-paced edits end near 25 × 16.67 ms on both sides and cannot tell them apart once each
+ * edit completes inside one frame.
  * @type {String}
  */
 export const LOCAL_FIRST_COLD_START_OPENING_NOTE =
-    'Under the current full-dataset cold load, both apps wait until all 50,000 rows are read from IndexedDB before painting (where React wins cold start); painting the first ~40 viewport rows first is the next step for both sides.';
+    'Under the current full-dataset cold load, both apps wait until all 50,000 rows are read from IndexedDB before painting (where React wins cold start); painting the first ~40 viewport rows first is the next step for both sides. Because each of the 25 sequential offline edits waits for a painted frame before dispatching the next, both arms are paced by the 60 Hz display cadence (~25 × 16.67 ms) and that total cannot tell them apart once each edit finishes inside one frame.';
 
 /**
  * @summary Resolves paired run parameters from environment overrides using publication-compliant defaults.

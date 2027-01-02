@@ -67,6 +67,11 @@ class BenchmarkBridge extends Base {
      */
     lastEditNote = ''
     /**
+     * @member {Number} lastDataWorkerStorageMs=0
+     * @protected
+     */
+    lastDataWorkerStorageMs = 0
+    /**
      * @member {Number} lastStorageMs=0
      * @protected
      */
@@ -162,14 +167,16 @@ class BenchmarkBridge extends Base {
             me.resolveViews()
         ]);
 
-        const snapshot = await service.hydrateSnapshot({});
+        const hydrateStart = performance.now();
+        const snapshot     = await service.hydrateSnapshot({});
 
-        me.editCount     = snapshot.editCount;
-        me.lastEditId    = snapshot.lastEditId;
-        me.lastEditNote  = snapshot.lastEditNote || '';
-        me.lastStorageMs = snapshot.storageMs;
-        me.storageState  = snapshot.rowCount > 0 ? 'hydrated' : 'empty';
-        me.hydrated      = true;
+        me.editCount               = snapshot.editCount;
+        me.lastEditId              = snapshot.lastEditId;
+        me.lastEditNote            = snapshot.lastEditNote || '';
+        me.lastDataWorkerStorageMs = snapshot.storageMs;
+        me.lastStorageMs           = Number((performance.now() - hydrateStart).toFixed(2));
+        me.storageState            = snapshot.rowCount > 0 ? 'hydrated' : 'empty';
+        me.hydrated                = true;
 
         if (snapshot.rowCount > 0) {
             store.replaceDataset(snapshot.rows);
@@ -345,15 +352,16 @@ class BenchmarkBridge extends Base {
         const store    = grid?.store;
 
         return {
-            arm          : 'neo',
-            editCount    : this.editCount,
-            hydrated     : this.hydrated,
-            lastEditId   : this.lastEditId,
-            lastEditNote : this.lastEditNote,
-            lastStorageMs: this.lastStorageMs,
-            rowCount     : store?.getCount() ?? 0,
-            storageState : this.storageState,
-            workerId     : Neo.workerId
+            arm                    : 'neo',
+            editCount              : this.editCount,
+            hydrated               : this.hydrated,
+            lastDataWorkerStorageMs: this.lastDataWorkerStorageMs,
+            lastEditId             : this.lastEditId,
+            lastEditNote           : this.lastEditNote,
+            lastStorageMs          : this.lastStorageMs,
+            rowCount               : store?.getCount() ?? 0,
+            storageState           : this.storageState,
+            workerId               : Neo.workerId
         };
     }
 

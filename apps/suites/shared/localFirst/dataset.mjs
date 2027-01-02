@@ -5,7 +5,8 @@
  */
 
 /**
- * @summary Locked viewport, toolbar, header, and row geometry enforced identically across both comparators.
+ * @summary Shared viewport, toolbar, row, and configured header geometry for both comparators
+ * (rendered header is 36px on Neo and 37px on React including AG Grid's 1px header border).
  * @type {Readonly<{rowHeight: Number, headerHeight: Number, toolbarHeight: Number, viewport: Readonly<{width: Number, height: Number}>}>}
  */
 export const GRID_LAYOUT = Object.freeze({
