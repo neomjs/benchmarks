@@ -151,12 +151,22 @@ export function summarizeSamples(values) {
 }
 
 /**
- * @summary Neutrally compares paired Neo and React sample distributions, reporting both summaries,
- * exact median delta (`neo.median - react.median`), median ratio (`neo.median / react.median`),
- * and explicit winner (`'neo' | 'react' | 'tie' | null`) so losses always stand beside wins.
- * @param {Number[]} neoValues
- * @param {Number[]} reactValues
+ * @summary Returns true when `value` is a finite numeric measurement.
+ * @param {*} value
+ * @returns {Boolean}
+ */
+function isFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * @summary Neutrally compares paired Neo and React observations (`[{neo, react}, ...]`) against the
+ * planned pair count. Failed or missing sides stay visible in `failedPairs` and disqualify their pair
+ * instead of collapsing silently into an uneven sample pool. Incomplete sets and medians contradicted
+ * by pair-level majority (`pairWins`) never declare a winner (`winner: null`).
+ * @param {Array<{neo: Number|null|undefined, react: Number|null|undefined}>} pairSamples
  * @param {Object} [options]
+ * @param {Number} [options.plannedPairs=pairSamples.length] Total planned pairs expected for a complete comparison.
  * @param {Boolean} [options.lowerIsBetter=true] True for latency/memory/blocking metrics; false for FPS/throughput.
  * @param {String} [options.unit='ms'] Display unit label.
  * @param {String} [options.label=''] Metric display name.
@@ -164,24 +174,93 @@ export function summarizeSamples(values) {
  *   label: String,
  *   unit: String,
  *   lowerIsBetter: Boolean,
+ *   plannedPairs: Number,
+ *   completePairs: Number,
+ *   failedPairs: Array<{pair: Number, neo: Number|null, react: Number|null, missing: String[]}>,
+ *   complete: Boolean,
+ *   pairWins: {neo: Number, react: Number, ties: Number},
  *   neo: ReturnType<typeof summarizeSamples>,
  *   react: ReturnType<typeof summarizeSamples>,
  *   deltaMedian: Number|null,
  *   ratio: Number|null,
- *   winner: 'neo'|'react'|'tie'|null
+ *   winner: 'neo'|'react'|'tie'|null,
+ *   winnerReason: 'complete-consensus'|'tie'|'incomplete-pairs'|'median-pair-disagreement'
  * }}
  */
-export function pairedComparisonSummary(neoValues, reactValues, {
+export function pairedComparisonSummary(pairSamples, {
+    plannedPairs,
     lowerIsBetter = true,
     unit          = 'ms',
     label         = ''
 } = {}) {
-    const neo   = summarizeSamples(neoValues);
-    const react = summarizeSamples(reactValues);
+    if (!Array.isArray(pairSamples)) {
+        throw new TypeError('pairedComparisonSummary requires an array of {neo, react} pair objects.');
+    }
 
-    let deltaMedian = null;
-    let ratio       = null;
-    let winner      = null;
+    const targetPairs = plannedPairs === undefined ? pairSamples.length : plannedPairs;
+    if (plannedPairs !== undefined && (!Number.isSafeInteger(plannedPairs) || plannedPairs < 1)) {
+        throw new RangeError(`plannedPairs must be a positive integer, got ${plannedPairs}.`);
+    }
+
+    const completeNeo   = [];
+    const completeReact = [];
+    const failedPairs   = [];
+    let   neoAhead      = 0;
+    let   reactAhead    = 0;
+    let   pairTies      = 0;
+
+    for (let i = 0; i < pairSamples.length; i++) {
+        const entry = pairSamples[i];
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+            throw new TypeError(`Pair entry at index ${i} must be a {neo, react} object.`);
+        }
+
+        const pair    = i + 1;
+        const neoOk   = isFiniteNumber(entry.neo);
+        const reactOk = isFiniteNumber(entry.react);
+
+        if (neoOk && reactOk) {
+            completeNeo.push(entry.neo);
+            completeReact.push(entry.react);
+
+            if (entry.neo === entry.react) {
+                pairTies++;
+            } else if (lowerIsBetter ? entry.neo < entry.react : entry.neo > entry.react) {
+                neoAhead++;
+            } else {
+                reactAhead++;
+            }
+        } else {
+            const missing = [];
+            if (!neoOk) missing.push('neo');
+            if (!reactOk) missing.push('react');
+            failedPairs.push({
+                pair,
+                neo  : neoOk ? entry.neo : null,
+                react: reactOk ? entry.react : null,
+                missing
+            });
+        }
+    }
+
+    for (let pair = pairSamples.length + 1; pair <= targetPairs; pair++) {
+        failedPairs.push({
+            pair,
+            neo    : null,
+            react  : null,
+            missing: ['neo', 'react']
+        });
+    }
+
+    const completePairs = completeNeo.length;
+    const complete      = targetPairs > 0 && completePairs === targetPairs && failedPairs.length === 0;
+    const neo           = summarizeSamples(completeNeo);
+    const react         = summarizeSamples(completeReact);
+
+    let deltaMedian  = null;
+    let ratio        = null;
+    let winner       = null;
+    let winnerReason = 'incomplete-pairs';
 
     if (neo.median !== null && react.median !== null) {
         deltaMedian = neo.median - react.median;
@@ -190,13 +269,27 @@ export function pairedComparisonSummary(neoValues, reactValues, {
         } else {
             ratio = neo.median === 0 ? 1 : null;
         }
+    }
 
+    if (complete && neo.median !== null && react.median !== null) {
         if (neo.median === react.median) {
-            winner = 'tie';
-        } else if (lowerIsBetter) {
-            winner = neo.median < react.median ? 'neo' : 'react';
+            winner       = 'tie';
+            winnerReason = 'tie';
         } else {
-            winner = neo.median > react.median ? 'neo' : 'react';
+            const medianLeader = lowerIsBetter
+                ? (neo.median < react.median ? 'neo' : 'react')
+                : (neo.median > react.median ? 'neo' : 'react');
+
+            if (medianLeader === 'neo' && neoAhead > reactAhead) {
+                winner       = 'neo';
+                winnerReason = 'complete-consensus';
+            } else if (medianLeader === 'react' && reactAhead > neoAhead) {
+                winner       = 'react';
+                winnerReason = 'complete-consensus';
+            } else {
+                winner       = null;
+                winnerReason = 'median-pair-disagreement';
+            }
         }
     }
 
@@ -204,11 +297,21 @@ export function pairedComparisonSummary(neoValues, reactValues, {
         label,
         unit,
         lowerIsBetter: Boolean(lowerIsBetter),
+        plannedPairs : targetPairs,
+        completePairs,
+        failedPairs,
+        complete,
+        pairWins     : {
+            neo  : neoAhead,
+            react: reactAhead,
+            ties : pairTies
+        },
         neo,
         react,
         deltaMedian,
         ratio,
-        winner
+        winner,
+        winnerReason
     };
 }
 

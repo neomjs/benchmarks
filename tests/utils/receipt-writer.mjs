@@ -1,7 +1,8 @@
-import {spawnSync} from 'node:child_process';
-import fs          from 'node:fs';
-import os          from 'node:os';
-import path        from 'node:path';
+import {spawnSync}   from 'node:child_process';
+import fs            from 'node:fs';
+import os            from 'node:os';
+import path          from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 export {
     frameActivityMetrics,
@@ -12,16 +13,170 @@ export {
 
 /**
  * @module tests/utils/receipt-writer
- * @summary Shared quiet-host guard, host/commit metadata collector, parity-checked receipt builder,
+ * @summary Shared quiet-host guard, host/commit/framework-version collector, parity-checked receipt builder,
  * and honest side-by-side Markdown + JSON receipt writer for Epic #44 benchmark suites.
  * Re-exports browser frame/long-task probes from `tests/utils/browser-test-helpers.mjs` without duplicating them.
  */
+
+const
+    __filename           = fileURLToPath(import.meta.url),
+    DEFAULT_REPO_ROOT    = path.resolve(path.dirname(__filename), '../..'),
+    NEO_VERSION_PKGS     = ['neo.mjs'],
+    REACT_VERSION_PKGS   = ['react', 'react-dom', 'ag-grid-community', 'ag-grid-react', 'vite'];
 
 /**
  * @summary Default 1-minute host load-average ceiling for publishable benchmark runs.
  * @type {Number}
  */
 export const DEFAULT_MAX_LOAD = 4;
+
+/**
+ * @summary Reads a JSON file if it exists, returning `null` otherwise.
+ * @param {String} filePath
+ * @returns {Object|null}
+ */
+function readJsonIfPresent(filePath) {
+    if (!fs.existsSync(filePath)) {
+        return null;
+    }
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+/**
+ * @summary Resolves exact package versions for a workspace from installed `node_modules`, then `package-lock.json`,
+ * falling back to `package.json` specs when no lockfile or install is present.
+ * @param {String} workspaceDir
+ * @param {String[]} packageNames
+ * @returns {{versions: Object<String, String|null>, source: 'node_modules'|'package-lock'|'package.json'|'missing'}}
+ */
+function readWorkspaceVersions(workspaceDir, packageNames) {
+    const pkgJson  = readJsonIfPresent(path.join(workspaceDir, 'package.json'));
+    const lockJson = readJsonIfPresent(path.join(workspaceDir, 'package-lock.json'));
+    const versions = {};
+    const sources  = new Set();
+
+    for (const pkgName of packageNames) {
+        const installedPkg = readJsonIfPresent(path.join(workspaceDir, 'node_modules', pkgName, 'package.json'));
+        if (typeof installedPkg?.version === 'string' && installedPkg.version.trim()) {
+            versions[pkgName] = installedPkg.version.trim();
+            sources.add('node_modules');
+            continue;
+        }
+
+        const lockedVersion = lockJson?.packages?.[`node_modules/${pkgName}`]?.version
+            ?? lockJson?.dependencies?.[pkgName]?.version;
+        if (typeof lockedVersion === 'string' && lockedVersion.trim()) {
+            versions[pkgName] = lockedVersion.trim();
+            sources.add('package-lock');
+            continue;
+        }
+
+        const declared = pkgJson?.dependencies?.[pkgName] ?? pkgJson?.devDependencies?.[pkgName] ?? null;
+        if (typeof declared === 'string' && declared.trim()) {
+            versions[pkgName] = declared.trim();
+            sources.add('package.json');
+        } else {
+            versions[pkgName] = null;
+            sources.add('missing');
+        }
+    }
+
+    const source = sources.has('missing')
+        ? 'missing'
+        : sources.has('package.json')
+            ? 'package.json'
+            : sources.has('package-lock')
+                ? 'package-lock'
+                : 'node_modules';
+
+    return {versions, source};
+}
+
+/**
+ * @summary Captures pinned framework versions for both the shared Neo and React benchmark workspaces.
+ * @param {Object} [options]
+ * @param {String} [options.neoWorkspaceDir] Path to the Neo suite workspace (defaults to `apps/suites/neo`).
+ * @param {String} [options.reactWorkspaceDir] Path to the React suite workspace (defaults to `apps/suites/react`).
+ * @returns {{
+ *   neo: Object<String, String|null>,
+ *   react: Object<String, String|null>,
+ *   sources: {neo: String, react: String}
+ * }}
+ */
+export function collectFrameworkVersions({
+    neoWorkspaceDir   = path.join(DEFAULT_REPO_ROOT, 'apps/suites/neo'),
+    reactWorkspaceDir = path.join(DEFAULT_REPO_ROOT, 'apps/suites/react')
+} = {}) {
+    const neoResolved   = readWorkspaceVersions(neoWorkspaceDir, NEO_VERSION_PKGS);
+    const reactResolved = readWorkspaceVersions(reactWorkspaceDir, REACT_VERSION_PKGS);
+
+    return {
+        neo    : neoResolved.versions,
+        react  : reactResolved.versions,
+        sources: {
+            neo  : neoResolved.source,
+            react: reactResolved.source
+        }
+    };
+}
+
+/**
+ * @summary Verifies that observed runtime framework versions match the receipt's expected versions,
+ * returning human-readable mismatch strings (empty array when all observed versions match).
+ * @param {{neo?: Object, react?: Object}|null|undefined} expectedVersions
+ * @param {{neo?: Object, react?: Object}|null|undefined} observedVersions
+ * @returns {String[]}
+ */
+export function findFrameworkVersionMismatches(expectedVersions, observedVersions) {
+    if (!observedVersions) {
+        return [];
+    }
+    const mismatches = [];
+
+    for (const side of ['neo', 'react']) {
+        const expectedSide = expectedVersions?.[side] ?? {};
+        const observedSide = observedVersions?.[side];
+        if (!observedSide || typeof observedSide !== 'object') {
+            continue;
+        }
+        for (const [pkg, observedVersion] of Object.entries(observedSide)) {
+            const expectedVersion = expectedSide[pkg];
+            if (typeof expectedVersion === 'string' && observedVersion !== expectedVersion) {
+                mismatches.push(
+                    `${side} ${pkg} version mismatch (expected ${expectedVersion}, observed ${observedVersion ?? 'missing'})`
+                );
+            }
+        }
+    }
+
+    return mismatches;
+}
+
+/**
+ * @summary Refuses a benchmark run when any observed framework/engine version disagrees with the receipt's
+ * pinned versions (matching `scripts/run-paired-big-data.mjs` Engine provenance checks).
+ * @param {{neo?: Object, react?: Object}} expectedVersions
+ * @param {{neo?: Object, react?: Object}} observedVersions
+ */
+export function assertMatchingFrameworkVersions(expectedVersions, observedVersions) {
+    const mismatches = findFrameworkVersionMismatches(expectedVersions, observedVersions);
+    if (mismatches.length > 0) {
+        throw new Error(`Refusing benchmark comparison with mismatched framework versions: ${mismatches.join('; ')}.`);
+    }
+}
+
+/**
+ * @summary Formats a framework version map (`{pkg: ver}`) as a concise comma-separated string.
+ * @param {Object|null|undefined} map
+ * @returns {String}
+ */
+function formatVersionMap(map) {
+    if (!map || typeof map !== 'object') {
+        return 'unknown';
+    }
+    const entries = Object.entries(map).map(([pkg, ver]) => `${pkg}@${ver ?? 'unknown'}`);
+    return entries.length > 0 ? entries.join(', ') : 'unknown';
+}
 
 /**
  * @summary Formats a 1m/5m/15m load-average tuple for logs and Markdown receipts.
@@ -133,15 +288,33 @@ export function collectHostMetadata({
 }
 
 /**
- * @summary Validates viewport/row parity metadata when a suite supplies a `parity` record.
+ * @summary Validates viewport/row parity counts and computes `rowHeightMatched`, `visibleRowsMatched`,
+ * and `parityMatched` directly from both sides' measured values — never trusting a caller boolean.
  * @param {Object} parity
+ * @returns {{
+ *   rowHeightPx: Number|null,
+ *   neoRowHeightPx: Number,
+ *   reactRowHeightPx: Number,
+ *   neoVisibleRows: Number,
+ *   reactVisibleRows: Number,
+ *   rowHeightMatched: Boolean,
+ *   visibleRowsMatched: Boolean,
+ *   parityMatched: Boolean
+ * }}
  */
-function validateParity(parity) {
+function evaluateParity(parity) {
     if (typeof parity !== 'object' || parity === null || Array.isArray(parity)) {
         throw new TypeError('parity must be a plain object when provided.');
     }
-    if (typeof parity.rowHeightPx !== 'number' || !Number.isFinite(parity.rowHeightPx) || parity.rowHeightPx <= 0) {
-        throw new TypeError(`parity.rowHeightPx must be a positive finite number, got ${parity.rowHeightPx}.`);
+
+    const neoRowHeightPx   = parity.neoRowHeightPx ?? parity.rowHeightPx;
+    const reactRowHeightPx = parity.reactRowHeightPx ?? parity.rowHeightPx;
+
+    if (typeof neoRowHeightPx !== 'number' || !Number.isFinite(neoRowHeightPx) || neoRowHeightPx <= 0) {
+        throw new TypeError(`parity.neoRowHeightPx / rowHeightPx must be a positive finite number, got ${neoRowHeightPx}.`);
+    }
+    if (typeof reactRowHeightPx !== 'number' || !Number.isFinite(reactRowHeightPx) || reactRowHeightPx <= 0) {
+        throw new TypeError(`parity.reactRowHeightPx / rowHeightPx must be a positive finite number, got ${reactRowHeightPx}.`);
     }
     if (!Number.isInteger(parity.neoVisibleRows) || parity.neoVisibleRows < 0) {
         throw new TypeError(`parity.neoVisibleRows must be a non-negative integer, got ${parity.neoVisibleRows}.`);
@@ -149,36 +322,65 @@ function validateParity(parity) {
     if (!Number.isInteger(parity.reactVisibleRows) || parity.reactVisibleRows < 0) {
         throw new TypeError(`parity.reactVisibleRows must be a non-negative integer, got ${parity.reactVisibleRows}.`);
     }
-    if (typeof parity.parityMatched !== 'boolean') {
-        throw new TypeError(`parity.parityMatched must be a boolean, got ${typeof parity.parityMatched}.`);
-    }
+
+    const rowHeightMatched   = neoRowHeightPx === reactRowHeightPx;
+    const visibleRowsMatched = parity.neoVisibleRows === parity.reactVisibleRows;
+    const parityMatched      = rowHeightMatched && visibleRowsMatched;
+
+    return {
+        rowHeightPx     : rowHeightMatched ? neoRowHeightPx : null,
+        neoRowHeightPx,
+        reactRowHeightPx,
+        neoVisibleRows  : parity.neoVisibleRows,
+        reactVisibleRows: parity.reactVisibleRows,
+        rowHeightMatched,
+        visibleRowsMatched,
+        parityMatched
+    };
 }
 
 /**
- * @summary Assembles a schema-consistent benchmark receipt object, validating parity fields when provided
- * and recording top-level `publishable` strictly from the quiet-host guard.
+ * @summary Returns true when a version string is non-empty and exact (not a floating range like `^` or `~`).
+ * @param {*} version
+ * @returns {Boolean}
+ */
+function isPinnedVersion(version) {
+    return typeof version === 'string'
+        && version.trim().length > 0
+        && !/^[~^><=*x]/i.test(version.trim());
+}
+
+/**
+ * @summary Assembles a schema-consistent benchmark receipt object, computing row/viewport parity directly
+ * from both sides' counts, recording both sides' framework versions, and gating `publishable` on the whole
+ * measurement floor (quiet host before and after, exact row height & visible-row parity, all planned pairs
+ * complete, and pinned matching framework versions).
  * @param {Object} options
  * @param {String} options.suite Suite identifier (e.g. `'canvas-grid'`, `'live-stream'`).
- * @param {Number} [options.pairs=5] Number of alternating pairs executed.
+ * @param {Number} [options.pairs=5] Number of alternating pairs planned.
  * @param {Boolean} [options.warmup=true] Whether warm-up passes were executed before measurement.
- * @param {Object|null} [options.parity=null] Row height and visible-row parity proof (`rowHeightPx`, `neoVisibleRows`, `reactVisibleRows`, `parityMatched`).
+ * @param {Object|null} [options.parity=null] Row height and visible-row counts (`rowHeightPx` or `neoRowHeightPx`+`reactRowHeightPx`, `neoVisibleRows`, `reactVisibleRows`).
  * @param {Object[]} [options.metrics=[]] Array of `pairedComparisonSummary` records.
  * @param {Object|null} [options.host=null] Output of `collectHostMetadata`.
  * @param {Object|null} [options.quietCheck=null] Output of `assertQuietHost`.
+ * @param {Object} [options.versions] Framework versions for both sides (defaults to `collectFrameworkVersions()`).
+ * @param {Object|null} [options.observedVersions=null] Runtime-observed framework versions verified against `versions`.
  * @param {String[]} [options.notes=[]] Additional disclosure notes.
  * @param {String} [options.generatedAt] ISO-8601 receipt timestamp.
  * @returns {Object}
  */
 export function buildReceipt({
     suite,
-    pairs       = 5,
-    warmup      = true,
-    parity      = null,
-    metrics     = [],
-    host        = null,
-    quietCheck  = null,
-    notes       = [],
-    generatedAt = new Date().toISOString()
+    pairs            = 5,
+    warmup           = true,
+    parity           = null,
+    metrics          = [],
+    host             = null,
+    quietCheck       = null,
+    versions,
+    observedVersions = null,
+    notes            = [],
+    generatedAt      = new Date().toISOString()
 } = {}) {
     if (typeof suite !== 'string' || !suite.trim()) {
         throw new TypeError('buildReceipt requires a non-empty suite name.');
@@ -189,70 +391,176 @@ export function buildReceipt({
     if (!Array.isArray(metrics)) {
         throw new TypeError('metrics must be an array of pairedComparisonSummary objects.');
     }
-    if (parity !== null && parity !== undefined) {
-        validateParity(parity);
+
+    const computedParity   = parity !== null && parity !== undefined ? evaluateParity(parity) : null;
+    const resolvedVersions = versions === undefined ? collectFrameworkVersions() : versions;
+    const maxLoad          = quietCheck?.maxLoad ?? DEFAULT_MAX_LOAD;
+    const floorFailures    = [];
+
+    // 1. Quiet host BEFORE the run
+    let preRunBusyFlagged = false;
+    if (!quietCheck) {
+        floorFailures.push('pre-run quiet-host check missing');
+    } else if (!quietCheck.publishable || quietCheck.contaminated) {
+        preRunBusyFlagged = true;
+        floorFailures.push(`host busy before run (loadavg=${formatLoadAvg(quietCheck.loadavg)} > maxLoad=${maxLoad})`);
+    }
+    if (!preRunBusyFlagged && Array.isArray(host?.loadBefore) && typeof host.loadBefore[0] === 'number' && Number.isFinite(host.loadBefore[0])) {
+        if (host.loadBefore[0] > maxLoad) {
+            floorFailures.push(`host busy before run (loadBefore=${formatLoadAvg(host.loadBefore)} > maxLoad=${maxLoad})`);
+        }
     }
 
-    const publishable = Boolean(quietCheck?.publishable) && !quietCheck?.contaminated;
-    const neoWins     = [];
-    const reactWins   = [];
-    const ties        = [];
+    // 2. Quiet host AFTER the run
+    if (!Array.isArray(host?.loadAfter) || typeof host.loadAfter[0] !== 'number' || !Number.isFinite(host.loadAfter[0])) {
+        floorFailures.push('post-run host load (loadAfter) missing');
+    } else if (host.loadAfter[0] > maxLoad) {
+        floorFailures.push(`host busy after run (loadAfter=${formatLoadAvg(host.loadAfter)} > maxLoad=${maxLoad})`);
+    }
+
+    // 3. Viewport / row parity computed from both sides' counts
+    if (!computedParity) {
+        floorFailures.push('viewport/row parity missing');
+    } else {
+        if (!computedParity.rowHeightMatched) {
+            floorFailures.push(
+                `row height mismatch (Neo=${computedParity.neoRowHeightPx}px vs React=${computedParity.reactRowHeightPx}px)`
+            );
+        }
+        if (!computedParity.visibleRowsMatched) {
+            floorFailures.push(
+                `visible row count mismatch (Neo=${computedParity.neoVisibleRows} vs React=${computedParity.reactVisibleRows})`
+            );
+        }
+    }
+
+    // 4. All planned pairs complete across every metric
+    const neoWins           = [];
+    const reactWins         = [];
+    const ties              = [];
+    const inconclusive      = [];
+    const incompleteMetrics = [];
+
+    if (metrics.length === 0) {
+        floorFailures.push('no metrics recorded');
+    }
 
     for (const metric of metrics) {
-        const name = metric?.label || '(unlabeled metric)';
+        const name          = metric?.label || '(unlabeled metric)';
+        const planned       = Number.isSafeInteger(metric?.plannedPairs) ? metric.plannedPairs : pairs;
+        const completeCount = Number.isSafeInteger(metric?.completePairs) ? metric.completePairs : 0;
+        const failedCount   = Array.isArray(metric?.failedPairs)
+            ? metric.failedPairs.length
+            : Math.max(0, pairs - completeCount);
+        const isComplete    = metric?.complete === true && completeCount >= pairs && planned >= pairs && failedCount === 0;
+
+        if (!isComplete) {
+            incompleteMetrics.push({
+                label        : name,
+                completePairs: completeCount,
+                plannedPairs : Math.max(pairs, planned),
+                failedPairs  : failedCount
+            });
+            floorFailures.push(
+                `incomplete pairs on "${name}" (${completeCount}/${Math.max(pairs, planned)} complete)`
+            );
+        }
+
         if (metric?.winner === 'neo') neoWins.push(name);
         else if (metric?.winner === 'react') reactWins.push(name);
         else if (metric?.winner === 'tie') ties.push(name);
+        else inconclusive.push(name);
     }
 
+    // 5. Framework version provenance and runtime match check
+    for (const pkg of NEO_VERSION_PKGS) {
+        const ver = resolvedVersions?.neo?.[pkg];
+        if (!isPinnedVersion(ver)) {
+            floorFailures.push(`unpinned or missing Neo version (${pkg}=${ver ?? 'missing'})`);
+        }
+    }
+    for (const pkg of REACT_VERSION_PKGS) {
+        const ver = resolvedVersions?.react?.[pkg];
+        if (!isPinnedVersion(ver)) {
+            floorFailures.push(`unpinned or missing React version (${pkg}=${ver ?? 'missing'})`);
+        }
+    }
+    for (const mismatch of findFrameworkVersionMismatches(resolvedVersions, observedVersions)) {
+        floorFailures.push(mismatch);
+    }
+
+    const publishable = floorFailures.length === 0;
+
     return {
-        schema     : 1,
-        suite      : suite.trim(),
+        schema       : 1,
+        suite        : suite.trim(),
         generatedAt,
         publishable,
+        floorFailures,
         pairs,
-        warmup     : Boolean(warmup),
-        quietCheck : quietCheck ? {...quietCheck, loadavg: Array.isArray(quietCheck.loadavg) ? [...quietCheck.loadavg] : quietCheck.loadavg} : null,
-        host       : host ? {...host} : null,
-        parity     : parity ? {...parity} : null,
-        summary    : {
+        warmup       : Boolean(warmup),
+        quietCheck   : quietCheck ? {...quietCheck, loadavg: Array.isArray(quietCheck.loadavg) ? [...quietCheck.loadavg] : quietCheck.loadavg} : null,
+        host         : host ? {...host} : null,
+        versions     : resolvedVersions
+            ? {
+                neo    : {...(resolvedVersions.neo ?? {})},
+                react  : {...(resolvedVersions.react ?? {})},
+                sources: resolvedVersions.sources ? {...resolvedVersions.sources} : undefined
+            }
+            : null,
+        parity       : computedParity,
+        summary      : {
             totalMetrics: metrics.length,
             neoWins,
             reactWins,
-            ties
+            ties,
+            inconclusive,
+            incompleteMetrics
         },
-        metrics    : metrics.map(metric => ({...metric})),
-        notes      : Array.isArray(notes) ? [...notes] : []
+        metrics      : metrics.map(metric => ({
+            ...metric,
+            failedPairs: Array.isArray(metric?.failedPairs) ? metric.failedPairs.map(f => ({...f, missing: [...f.missing]})) : [],
+            pairWins   : metric?.pairWins ? {...metric.pairWins} : undefined
+        })),
+        notes        : Array.isArray(notes) ? [...notes] : []
     };
 }
 
 /**
- * @summary Formats a benchmark receipt into concise, honest Markdown where wins and losses appear side by side
- * in the primary table and first paragraph, with an explicit banner whenever the host was contaminated.
+ * @summary Formats a benchmark receipt into concise, honest Markdown where wins, losses, pair-ahead counts,
+ * incomplete pair counts, and every failed floor rule appear up front in the first paragraph and primary table.
  * @param {Object} receipt Receipt returned by `buildReceipt`.
  * @returns {String}
  */
 export function formatReceiptMarkdown(receipt) {
-    const metrics   = Array.isArray(receipt.metrics) ? receipt.metrics : [];
-    const neoWins   = metrics.filter(m => m.winner === 'neo');
-    const reactWins = metrics.filter(m => m.winner === 'react');
-    const ties      = metrics.filter(m => m.winner === 'tie');
-    const lines     = [];
+    const metrics           = Array.isArray(receipt.metrics) ? receipt.metrics : [];
+    const neoWins           = metrics.filter(m => m.winner === 'neo');
+    const reactWins         = metrics.filter(m => m.winner === 'react');
+    const ties              = metrics.filter(m => m.winner === 'tie');
+    const inconclusive      = metrics.filter(m => m.winner === null || m.winner === undefined);
+    const floorFailures     = Array.isArray(receipt.floorFailures) ? receipt.floorFailures : [];
+    const incompleteMetrics = Array.isArray(receipt.summary?.incompleteMetrics) ? receipt.summary.incompleteMetrics : [];
+    const lines             = [];
 
     lines.push(`# Benchmark Receipt: ${receipt.suite}`);
     lines.push('');
 
     if (receipt.publishable === false) {
+        const reasonList = floorFailures.length > 0
+            ? floorFailures.join('; ')
+            : `quiet-host verification did not pass (loadavg=${formatLoadAvg(receipt.quietCheck?.loadavg)}, maxLoad=${receipt.quietCheck?.maxLoad ?? DEFAULT_MAX_LOAD})`;
         lines.push(
-            '> **NON-PUBLISHABLE (CONTAMINATED HOST)** — Quiet-host verification did not pass ' +
-            `(loadavg=${formatLoadAvg(receipt.quietCheck?.loadavg)}, maxLoad=${receipt.quietCheck?.maxLoad ?? DEFAULT_MAX_LOAD}). ` +
+            `> **NON-PUBLISHABLE** — Floor rules failed: ${reasonList}. ` +
             'Do not cite these numbers as publishable benchmark results.'
         );
         lines.push('');
     }
 
-    // First paragraph: wins AND losses stand beside each other up front.
+    // First paragraph: pair completeness, wins, losses, inconclusive, and every failed floor rule up front.
     const warmupLabel = receipt.warmup ? 'with warm-up per arm' : 'without warm-up';
+    const pairClause  = incompleteMetrics.length > 0
+        ? `The comparison contains incomplete or failed runs (${incompleteMetrics.map(m => `${m.label}: ${m.completePairs}/${m.plannedPairs} complete pairs`).join('; ')})`
+        : `Paired alternating comparison across **${receipt.pairs} pairs** (${warmupLabel})`;
     const winSummary  = `Neo wins **${neoWins.length}/${metrics.length}** metrics` +
         (neoWins.length ? ` (${neoWins.map(m => m.label || 'unlabeled').join(', ')})` : '');
     const lossSummary = reactWins.length
@@ -262,11 +570,14 @@ export function formatReceiptMarkdown(receipt) {
               return `${m.label || 'unlabeled'} (Neo ${formatNumber(m.neo?.median)}${unit} vs React ${formatNumber(m.react?.median)}${unit})`;
           }).join('; ')
         : `React wins **0/${metrics.length}** metrics (0 losses)`;
-    const tieSummary  = ties.length ? `; **${ties.length}** ties` : '';
+    const tieSummary          = ties.length ? `; **${ties.length}** ties` : '';
+    const inconclusiveSummary = inconclusive.length ? `; **${inconclusive.length}** no-winner/incomplete` : '';
+    const failureSummary      = floorFailures.length > 0
+        ? ` **Failed floor rules:** ${floorFailures.join('; ')}.`
+        : '';
 
     lines.push(
-        `Paired alternating comparison across **${receipt.pairs} pairs** (${warmupLabel}): ` +
-        `${winSummary}; ${lossSummary}${tieSummary}.`
+        `${pairClause}: ${winSummary}; ${lossSummary}${tieSummary}${inconclusiveSummary}.${failureSummary}`
     );
     lines.push('');
 
@@ -277,11 +588,14 @@ export function formatReceiptMarkdown(receipt) {
             const unit  = metric.unit ? ` ${metric.unit}` : '';
             const sign  = typeof metric.deltaMedian === 'number' && metric.deltaMedian > 0 ? '+' : '';
             const ratio = metric.ratio !== null && metric.ratio !== undefined ? `${formatNumber(metric.ratio)}x` : '—';
+            const pw    = metric.pairWins
+                ? `, pairs ahead Neo ${metric.pairWins.neo} / React ${metric.pairWins.react} / Tie ${metric.pairWins.ties}`
+                : '';
             lines.push(
                 `- **${metric.label || 'unlabeled'}** (React wins): ` +
                 `Neo median **${formatNumber(metric.neo?.median)}${unit}** (p95 ${formatNumber(metric.neo?.p95)}${unit}) ` +
                 `vs React median **${formatNumber(metric.react?.median)}${unit}** (p95 ${formatNumber(metric.react?.p95)}${unit}) ` +
-                `— delta ${sign}${formatNumber(metric.deltaMedian)}${unit}, ratio ${ratio}.`
+                `— delta ${sign}${formatNumber(metric.deltaMedian)}${unit}, ratio ${ratio}${pw}.`
             );
         }
         lines.push('');
@@ -289,41 +603,51 @@ export function formatReceiptMarkdown(receipt) {
 
     lines.push('## Results (Neo vs React)');
     lines.push('');
-    lines.push('| Metric | Direction | Neo median (p95) | React median (p95) | Delta (Neo - React) | Ratio (Neo / React) | Winner |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| Metric | Direction | Pairs (complete) | Pairs ahead (Neo / React / Tie) | Neo median (p95) | React median (p95) | Delta (Neo - React) | Ratio (Neo / React) | Winner |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
 
     for (const metric of metrics) {
-        const unit      = metric.unit ? ` ${metric.unit}` : '';
-        const direction = metric.lowerIsBetter ? 'lower is better' : 'higher is better';
-        const neoCell   = `${formatNumber(metric.neo?.median)}${unit} (${formatNumber(metric.neo?.p95)}${unit})`;
-        const reactCell = `${formatNumber(metric.react?.median)}${unit} (${formatNumber(metric.react?.p95)}${unit})`;
-        const deltaSign = typeof metric.deltaMedian === 'number' && metric.deltaMedian > 0 ? '+' : '';
-        const deltaCell = metric.deltaMedian === null || metric.deltaMedian === undefined
+        const unit          = metric.unit ? ` ${metric.unit}` : '';
+        const direction     = metric.lowerIsBetter ? 'lower is better' : 'higher is better';
+        const planned       = metric.plannedPairs ?? receipt.pairs;
+        const completeCount = metric.completePairs ?? 0;
+        const pairsCell     = `${completeCount}/${planned}`;
+        const aheadCell     = metric.pairWins
+            ? `${metric.pairWins.neo} / ${metric.pairWins.react} / ${metric.pairWins.ties}`
+            : '—';
+        const neoCell       = `${formatNumber(metric.neo?.median)}${unit} (${formatNumber(metric.neo?.p95)}${unit})`;
+        const reactCell     = `${formatNumber(metric.react?.median)}${unit} (${formatNumber(metric.react?.p95)}${unit})`;
+        const deltaSign     = typeof metric.deltaMedian === 'number' && metric.deltaMedian > 0 ? '+' : '';
+        const deltaCell     = metric.deltaMedian === null || metric.deltaMedian === undefined
             ? '—'
             : `${deltaSign}${formatNumber(metric.deltaMedian)}${unit}`;
-        const ratioCell = metric.ratio === null || metric.ratio === undefined
+        const ratioCell     = metric.ratio === null || metric.ratio === undefined
             ? '—'
             : `${formatNumber(metric.ratio)}x`;
-        const winnerCell = metric.winner === 'neo'
+        const winnerCell    = metric.winner === 'neo'
             ? 'Neo'
             : metric.winner === 'react'
                 ? '**React (Neo loss)**'
                 : metric.winner === 'tie'
                     ? 'Tie'
-                    : 'N/A';
+                    : metric.winnerReason === 'median-pair-disagreement'
+                        ? 'No win (pairs disagree)'
+                        : `Incomplete (${completeCount}/${planned})`;
 
         lines.push(
-            `| ${metric.label || 'unlabeled'} | ${direction} | ${neoCell} | ${reactCell} | ${deltaCell} | ${ratioCell} | ${winnerCell} |`
+            `| ${metric.label || 'unlabeled'} | ${direction} | ${pairsCell} | ${aheadCell} | ${neoCell} | ${reactCell} | ${deltaCell} | ${ratioCell} | ${winnerCell} |`
         );
     }
     lines.push('');
 
     lines.push('## Environment & Provenance');
     lines.push('');
-    lines.push(`- **Publishable:** ${receipt.publishable ? 'yes' : 'no (contaminated / unverified host)'}`);
+    lines.push(`- **Publishable:** ${receipt.publishable ? 'yes' : `no (${floorFailures.join('; ') || 'floor check failed'})`}`);
     lines.push(`- **Generated at:** ${receipt.generatedAt}`);
     lines.push(`- **Commit:** ${receipt.host?.commit ?? 'unknown'}`);
     lines.push(`- **Browser:** ${receipt.host?.browser ?? 'unknown'}`);
+    lines.push(`- **Neo versions:** ${formatVersionMap(receipt.versions?.neo)}`);
+    lines.push(`- **React versions:** ${formatVersionMap(receipt.versions?.react)}`);
     lines.push(
         `- **Host:** ${receipt.host?.platform ?? 'unknown'} ${receipt.host?.release ?? ''} (${receipt.host?.arch ?? 'unknown'}), ` +
         `${receipt.host?.cpuModel ?? 'unknown'} (${receipt.host?.cpuCores ?? '—'} cores, ${receipt.host?.totalMemoryGB ?? '—'} GB RAM), ` +
@@ -337,9 +661,12 @@ export function formatReceiptMarkdown(receipt) {
     lines.push('');
 
     if (receipt.parity) {
+        const rowHeightText = receipt.parity.rowHeightMatched
+            ? `${receipt.parity.neoRowHeightPx}px`
+            : `Neo=${receipt.parity.neoRowHeightPx}px, React=${receipt.parity.reactRowHeightPx}px (MISMATCH)`;
         lines.push('## Viewport & DOM Parity');
         lines.push('');
-        lines.push(`- **Row height:** ${receipt.parity.rowHeightPx}px`);
+        lines.push(`- **Row height:** ${rowHeightText}`);
         lines.push(`- **Visible rows:** Neo=${receipt.parity.neoVisibleRows}, React=${receipt.parity.reactVisibleRows}`);
         lines.push(`- **Parity matched:** ${receipt.parity.parityMatched ? 'yes' : 'NO (MISMATCH)'}`);
         lines.push('');
