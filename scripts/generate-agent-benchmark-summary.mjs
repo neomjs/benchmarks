@@ -93,8 +93,61 @@ export function spread(values) {
 }
 
 /**
- * @summary Groups manifests into cells (task, arm, harness, model) and folds each cell's runs. A run whose transcript
- * named no model is grouped under its requested model, marked as such, so it never passes for a confirmed one.
+ * @summary Compares two values deterministically: null/undefined last, numbers numerically, booleans false before true,
+ * and strings in code-point order.
+ * @param {*} a
+ * @param {*} b
+ * @returns {Number}
+ */
+function compareValue(a, b) {
+    if (a === b) return 0;
+    if (a === null || a === undefined) return 1;
+    if (b === null || b === undefined) return -1;
+
+    if (typeof a === 'number' && typeof b === 'number') {
+        return a - b;
+    }
+    if (typeof a === 'boolean' && typeof b === 'boolean') {
+        return a ? 1 : -1;
+    }
+
+    const x = String(a),
+          y = String(b);
+
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * @summary Deterministic comparator for per-run provenance entries inside a cell's `runDetails` array.
+ * @param {Object} a
+ * @param {Object} b
+ * @returns {Number}
+ */
+function compareRunDetail(a, b) {
+    const keys = [
+        'run', 'endedAt', 'harnessVersion', 'model', 'requestedModel',
+        'runOutcome', 'pass', 'comparable', 'engine', 'skills',
+        'wallTimeMs', 'timeToGreenMs', 'tokens', 'costUsd', 'turns',
+        'verificationFailures'
+    ];
+
+    for (const key of keys) {
+        const diff = compareValue(a[key], b[key]);
+        if (diff !== 0) return diff;
+    }
+
+    for (const key of ['code', 'signal', 'timedOut']) {
+        const diff = compareValue(a.exit?.[key] ?? null, b.exit?.[key] ?? null);
+        if (diff !== 0) return diff;
+    }
+
+    return 0;
+}
+
+/**
+ * @summary Groups manifests into cells (task, arm, harness, model) and folds each cell's runs, preserving
+ * deterministic per-run provenance in `runDetails`. A run whose transcript named no model is grouped under its
+ * requested model, marked as such, so it never passes for a confirmed one.
  * @param {Object[]} manifests
  * @returns {Object[]} One row per cell, sorted by task, arm and model
  */
@@ -111,23 +164,48 @@ export function summarizeManifests(manifests) {
         cells.get(key).runs.push(manifest);
     }
 
-    const distinct = values => [...new Set(values.filter(Boolean))].sort().join(', ') || null;
+    const distinct     = values => [...new Set(values.filter(Boolean))].sort().join(', ') || null,
+          finiteOrNull = value  => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
     return [...cells.values()].map(({runs, ...cell}) => {
         const passed = runs.filter(run => run.pass === true).length;
 
         return {
             ...cell,
-            runs       : runs.length,
+            runs         : runs.length,
             passed,
-            successRate: passed / runs.length,
-            comparable : runs.every(run => run.comparable !== false),
-            engine     : distinct(runs.map(run => run.engine)),
-            skills     : distinct(runs.map(run => run.skills)),
-            tokens     : spread(runs.map(run => run.tokens?.total)),
-            costUsd    : spread(runs.map(run => run.costUsd)),
-            wallTimeMs : spread(runs.map(run => run.wallTimeMs)),
-            turns      : spread(runs.map(run => run.turns))
+            successRate  : passed / runs.length,
+            comparable   : runs.every(run => run.comparable !== false),
+            engine       : distinct(runs.map(run => run.engine)),
+            skills       : distinct(runs.map(run => run.skills)),
+            tokens       : spread(runs.map(run => run.tokens?.total)),
+            costUsd      : spread(runs.map(run => run.costUsd)),
+            wallTimeMs   : spread(runs.map(run => run.wallTimeMs)),
+            timeToGreenMs: spread(runs.map(run => run.timeToGreenMs)),
+            turns        : spread(runs.map(run => run.turns)),
+            runDetails   : runs.map(run => ({
+                run                 : Number.isInteger(run.run) ? run.run : null,
+                pass                : run.pass === true,
+                runOutcome          : run.runOutcome ?? null,
+                exit                : run.exit ? {
+                    code    : run.exit.code ?? null,
+                    signal  : run.exit.signal ?? null,
+                    timedOut: Boolean(run.exit.timedOut)
+                } : null,
+                harnessVersion      : run.harnessVersion ?? null,
+                model               : run.model ?? null,
+                requestedModel      : run.requestedModel ?? null,
+                engine              : run.engine ?? null,
+                skills              : run.skills ?? null,
+                wallTimeMs          : finiteOrNull(run.wallTimeMs),
+                timeToGreenMs       : finiteOrNull(run.timeToGreenMs),
+                tokens              : finiteOrNull(run.tokens?.total),
+                costUsd             : finiteOrNull(run.costUsd),
+                turns               : finiteOrNull(run.turns),
+                verificationFailures: finiteOrNull(run.verificationFailures),
+                comparable          : run.comparable !== false,
+                endedAt             : run.endedAt ?? null
+            })).sort(compareRunDetail)
         };
     }).sort(byKeys('task', 'arm', 'harness', 'model'));
 }

@@ -1,0 +1,19 @@
+.explorer-filter-toolbar.neo-toolbar {
+    background-color: var(--neo-color-background-surface);
+    border-bottom   : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+    flex-wrap       : wrap;
+    gap             : var(--neo-space-3);
+    padding         : var(--neo-space-2) var(--neo-space-4);
+
+    .explorer-filter-field {
+        min-width: 210px;
+    }
+
+    .explorer-toolbar-spacer {
+        min-width: var(--neo-space-2);
+    }
+
+    .explorer-status-badge {
+        font-family: var(--neo-font-family-mono);
+    }
+}

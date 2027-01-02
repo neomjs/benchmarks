@@ -558,9 +558,12 @@ export function buildRunManifest({telemetry, task, run, runs, requestedModel = n
         endedAt       : endedAt.toISOString(),
         wallTimeMs    : endedAt - startedAt,
         timeToGreenMs : telemetry.timeToGreenMs,
-        tokens        : telemetry.runOutcome === 'launch_failure' ? null : telemetry.totalTokens,
-        turns         : telemetry.turns ?? null,
-        costUsd       : telemetry.costUsd ?? null
+        tokens              : telemetry.runOutcome === 'launch_failure' ? null : telemetry.totalTokens,
+        turns               : telemetry.turns ?? null,
+        costUsd             : telemetry.costUsd ?? null,
+        verificationFailures: typeof telemetry.verificationFailures === 'number' && Number.isFinite(telemetry.verificationFailures)
+            ? telemetry.verificationFailures
+            : null
     };
 }
 

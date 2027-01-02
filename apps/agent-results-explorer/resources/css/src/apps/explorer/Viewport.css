@@ -1,0 +1,64 @@
+.explorer-viewport.neo-viewport {
+    background-color: var(--neo-color-background-canvas);
+    color           : var(--neo-color-text-default);
+    font-family     : var(--neo-font-family-sans);
+    height          : 100vh;
+    overflow        : hidden;
+
+    .explorer-header {
+        background-color: var(--neo-color-background-surface-raised);
+        border-bottom   : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+        gap             : var(--neo-space-4);
+        padding         : var(--neo-space-3) var(--neo-space-4);
+    }
+
+    .explorer-header-title {
+        color         : var(--neo-color-text-strong);
+        font-family   : var(--neo-font-family-display);
+        font-size     : var(--neo-font-size-heading-3);
+        font-weight   : var(--neo-font-weight-semibold);
+        letter-spacing: var(--neo-letter-spacing-heading);
+        line-height   : var(--neo-line-height-tight);
+        margin        : 0;
+    }
+
+    .explorer-header-meta {
+        color      : var(--neo-color-text-muted);
+        font-family: var(--neo-font-family-mono);
+        font-size  : var(--neo-font-size-caption);
+    }
+
+    .explorer-main-stage {
+        gap     : var(--neo-space-3);
+        min-height: 0;
+        overflow: hidden;
+        padding : var(--neo-space-3) var(--neo-space-4) var(--neo-space-4);
+    }
+
+    .explorer-empty-state {
+        align-self: center;
+        margin    : auto;
+        max-width : 640px;
+    }
+
+    .explorer-pending-section {
+        background-color: var(--neo-color-background-surface-raised);
+        border          : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+        border-radius   : var(--neo-radius-medium);
+        height          : 185px;
+        min-height      : 140px;
+        overflow        : hidden;
+    }
+
+    .explorer-pending-header {
+        background-color: var(--neo-color-background-surface);
+        border-bottom   : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+        padding         : var(--neo-space-2) var(--neo-space-3);
+    }
+
+    .explorer-pending-title {
+        color      : var(--neo-color-text-strong);
+        font-size  : var(--neo-font-size-small);
+        font-weight: var(--neo-font-weight-semibold);
+    }
+}
