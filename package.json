@@ -54,6 +54,10 @@
         "fs-extra": "^11.3.0",
         "glob": "^14.0.6"
     },
+    "devDependencies": {
+        "ajv": "^8.21.0",
+        "ajv-formats": "^3.0.1"
+    },
     "funding": {
         "type": "GitHub Sponsors",
         "url": "https://github.com/sponsors/tobiu"

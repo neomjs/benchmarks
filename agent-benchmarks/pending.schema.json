@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/neomjs/benchmarks/main/agent-benchmarks/pending.schema.json",
+  "title": "Agent Benchmark Pending Model Declaration",
+  "description": "Declares a model that has not been measured yet under agent-benchmarks/results/, rendered as pending by scripts/generate-agent-benchmark-summary.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["harness", "model", "reason", "since"],
+  "properties": {
+    "harness": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "since": {
+      "type": "string",
+      "format": "date",
+      "description": "ISO-8601 calendar date (YYYY-MM-DD) when the pending declaration was recorded."
+    }
+  }
+}

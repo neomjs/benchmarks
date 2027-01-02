@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/neomjs/benchmarks/main/agent-benchmarks/manifest.schema.json",
+  "title": "Agent Benchmark Run Manifest",
+  "description": "One run manifest written by agent-benchmarks/runner/runAgentBenchmark.mjs (--runs N) beside its transcript and folded by scripts/generate-agent-benchmark-summary.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "task", "arm", "run", "runs",
+    "harness", "harnessVersion", "requestedModel", "model",
+    "engine", "skills", "pass", "runOutcome", "exit", "comparable",
+    "startedAt", "endedAt", "wallTimeMs", "timeToGreenMs",
+    "tokens", "turns", "costUsd"
+  ],
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "nullableString": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "nonNegativeNumber": {
+      "type": "number",
+      "minimum": 0
+    }
+  },
+  "properties": {
+    "schema": { "const": 1 },
+    "task": { "$ref": "#/$defs/nonEmptyString" },
+    "arm": { "$ref": "#/$defs/nonEmptyString" },
+    "run": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "1-based index of this run (matches its parent run-<k> directory and does not exceed runs)."
+    },
+    "runs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Total runs requested for the cell."
+    },
+    "harness": { "$ref": "#/$defs/nonEmptyString" },
+    "harnessVersion": { "$ref": "#/$defs/nullableString" },
+    "requestedModel": { "$ref": "#/$defs/nullableString" },
+    "model": { "$ref": "#/$defs/nullableString" },
+    "engine": { "$ref": "#/$defs/nullableString" },
+    "skills": { "$ref": "#/$defs/nullableString" },
+    "pass": {
+      "type": "boolean",
+      "description": "True only when checks passed and the agent exited cleanly."
+    },
+    "runOutcome": {
+      "enum": ["passed", "task_failed", "launch_failure", null],
+      "description": "Outcome classification, or null for replayed transcripts without a live runner outcome."
+    },
+    "exit": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "signal", "timedOut"],
+      "properties": {
+        "code": { "type": ["integer", "null"] },
+        "signal": { "$ref": "#/$defs/nullableString" },
+        "timedOut": { "type": "boolean" }
+      }
+    },
+    "comparable": { "type": "boolean" },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 timestamp when the run ended (must not precede startedAt)."
+    },
+    "wallTimeMs": { "$ref": "#/$defs/nonNegativeNumber" },
+    "timeToGreenMs": { "type": ["number", "null"], "minimum": 0 },
+    "tokens": {
+      "type": ["object", "null"],
+      "description": "Transcript token totals, or null on launch_failure.",
+      "additionalProperties": false,
+      "required": ["inputTokens", "outputTokens", "cachedTokens", "total"],
+      "properties": {
+        "inputTokens": { "$ref": "#/$defs/nonNegativeNumber" },
+        "outputTokens": { "$ref": "#/$defs/nonNegativeNumber" },
+        "cachedTokens": { "$ref": "#/$defs/nonNegativeNumber" },
+        "total": { "$ref": "#/$defs/nonNegativeNumber" }
+      }
+    },
+    "turns": { "type": ["integer", "null"], "minimum": 0 },
+    "costUsd": { "type": ["number", "null"], "minimum": 0 }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "runOutcome": { "const": "launch_failure" } },
+        "required": ["runOutcome"]
+      },
+      "then": {
+        "properties": {
+          "pass": { "const": false },
+          "tokens": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "runOutcome": { "const": "passed" } },
+        "required": ["runOutcome"]
+      },
+      "then": {
+        "properties": { "pass": { "const": true } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "runOutcome": { "const": "task_failed" } },
+        "required": ["runOutcome"]
+      },
+      "then": {
+        "properties": { "pass": { "const": false } }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "pass": { "const": true },
+          "exit": { "type": "object" }
+        },
+        "required": ["pass", "exit"]
+      },
+      "then": {
+        "properties": {
+          "exit": {
+            "type": "object",
+            "properties": {
+              "code": { "enum": [0, null] },
+              "signal": { "type": "null" },
+              "timedOut": { "const": false }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
