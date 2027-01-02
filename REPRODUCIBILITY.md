@@ -141,6 +141,49 @@ How to read it: the hop is issued inside the apply frame `F` of the hop before i
 | `NEO_TRACE_ENTRY` | `/apps/bigdata/` | page to open. The measured specs open this path, which under the `chromium-prod` baseURL is the unbundled development entry (`Neo.config.environment` says so in the JSON). `/dist/production/apps/bigdata/` traces the bundle. |
 | `NEO_TRACE_OUT` | `test-results-data/hop-trace` | output directory |
 
+### Narrow-screen first readable Grid row (opt-in cold-navigation diagnostic)
+
+`tests/narrow-screen-first-readable-row.spec.mjs` measures cold-navigation startup to the first human-readable row 0 `firstname` cell across both Big Data production builds (`apps/bigData/neo/dist/production/apps/bigdata/` and `apps/bigData/react` `vite preview` at `1,000 × 50` default, settings closed, zero product code changes). Like the hop trace, it is excluded from default Playwright runs via `playwright.config.mjs` `testIgnore` unless `NEO_FIRST_READABLE=1`, so default scroll benchmarks collect no screenshots or extra events.
+
+Run the balanced two-arm headless comparison across all three widths (`360 × 800`, `390 × 844`, `1280 × 720` CSS px) using `chromium-prod`, `--workers=1`, and `--retries=0`:
+
+```bash
+npm run benchmark:first-readable:narrow
+```
+
+Optional CLI flags (forward with `--`):
+
+- `--pairs=2` (default `2`): runs balanced AB/BA arm order (`Pair 1: neo -> react`, `Pair 2: react -> neo`) and reversed width order in Pair 2, using fresh Playwright and Chromium browser processes with cleared/disabled HTTP cache per load.
+- `--widths=360x800,390x844,1280x720`: comma-separated CSS viewport list (recorded verbatim in the report).
+- `--dpr=1`: device scale factor recorded in every attempt.
+- `--out=<dir>`: output directory (defaults to a fresh gitignored directory under `test-results-data/first-readable-narrow/run-<timestamp>`, which is not wiped by later Playwright runs).
+
+Helper unit tests covering PNG round-trip, synthetic rejection controls (wrong name, empty content, hidden tab, wrong build, opaque panel, partial cover leaving text center exposed), clock calibration, and winner discipline:
+
+```bash
+npm run test:first-readable-helpers
+```
+
+#### Report schema (`neo-first-readable-narrow/1`) and controls
+
+Each run emits `report.json` alongside legible cropped before/after PNGs under `crops/`:
+
+- **`attempts[]`**: preserves EVERY attempt (including the first load) for both `captureMode: "screencast-png"` (CDP `Page.startScreencast` lossless PNG started *before* `page.goto`) and `captureMode: "capture-off"` controls. Each scored attempt records `sourceRecord` (independent App Worker Store record for Neo; passive `data.worker` row 0 for React, labeled `randomDataBound: true`), `provenance` (production bundle/worker URLs and `engineProvenance`), `visibility`, `cacheState`, `deviceScaleFactor`, `clock` (monotonic `TimeTicks` anchor, calibration `clockUncertaintyMs`, `rafIntervalMs`, observed screencast frame intervals), `bounds` (`cellRect`, `textRect`, crop rects), `observations` (`fcpMs`, `firstDomRowMs`, `precedingNonmatchingFrameMs`, `firstReadableFrameMs`, `matchBracketMs`, `uncertaintyIntervalMs`, `settledConfirmationMs`), `readability`, and `evidencePaths` (`beforeNonmatching`, `firstMatching`, `settled` cell + context crops).
+- **`controls`**:
+  - `captureOverheadByArmAndWidth`: median FCP and first-DOM-row deltas comparing `screencast-png` vs `capture-off` controls so readers see measurement overhead directly.
+  - `byArm.<arm>.panelOcclusion360`: untimed `360 × 800` control proving that with the real settings panel open, the existing DOM check still passes while the frame readability check refuses it, and that closing the panel restores exact readability.
+  - `byArm.<arm>.partialCoverCenterExposed360`: untimed `360 × 800` control placing an opaque cover over the left portion of the name while `document.elementFromPoint` at the text center still hits the cell, proving frame verification refuses partial covers without relying on center-point hit tests.
+  - `byArm.<arm>.desktopUnobscured1280`: untimed `1280 × 720` unobscured desktop control (settings closed and open).
+  - `byArm.<arm>.transparentInputShield`: untimed `360 × 800` touch control placing a transparent pointer-catching overlay over row 0, verifying that the name crop stays byte-identical (`readability`) while a browser tap misses row 0, and that removing the shield lets the tap hit row 0 with verified event source key and actual selection where supported (`actionability`). Readability and actionability stay strictly separate.
+  - `byArm.<arm>.rejectionControls`: live verification of `wrongBuild` (against the real dev server entry), `wrongName`, `emptyContent`, and `hiddenTab` rejections.
+- **`comparisonsByWidth`**: per-viewport comparison that returns `verdict: "inconclusive"` (`winner: null`) whenever any planned attempt is missing (`missing-attempts`), has a skipped frame, an unsupported metric, or overlapping conservative uncertainty intervals between arms.
+
+#### Clock, emulation, and hardware caveats
+
+- **Viewport emulation ≠ physical mobile hardware:** Measurements run in headless desktop Chromium with emulated CSS viewport sizes (`360 × 800`, `390 × 844`, `1280 × 720`), not on physical phones or mobile GPUs.
+- **Sampled compositor frame ≠ physical screen scanout:** `Page.startScreencast` captures sampled compositor PNG copies on Chromium's monotonic `TimeTicks` clock, bounded by `[precedingNonmatchingFrameMs - clockUncertaintyMs, firstReadableFrameMs + clockUncertaintyMs]`; it does not measure display scanout latency.
+- **Conservative exact-crop witness:** Requiring an exact match against the settled text crop is conservative; text painted with a fallback font may have been readable earlier.
+
 ## 4. Viewing the Reports
 
 After the test runs are complete, the raw JSON results are stored in the `test-results-data` directory.

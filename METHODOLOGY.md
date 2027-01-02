@@ -37,3 +37,20 @@ This scenario focuses on the grid's ability to handle extremely large datasets (
 ### Scrolling Performance Under Duress
 
 This test measures the grid's scrolling smoothness while a real-time data feed is simultaneously updating rows in the background. This simulates a worst-case scenario for UI responsiveness, revealing how well each framework can handle concurrent tasks without dropping frames or causing jank.
+
+### First Readable Row on Narrow Screens (Opt-In Diagnostic)
+
+Time to Valid State (TVS) measures interactive mutations after initial load, whereas cold-navigation startup on narrow mobile viewports can exhibit a substantial gap between browser **First Contentful Paint (FCP)**, **DOM row presence**, and the **first sampled frame where a human can actually read row 0's name**.
+
+The opt-in diagnostic (`tests/narrow-screen-first-readable-row.spec.mjs`, invoked via `npm run benchmark:first-readable:narrow`) isolates this startup observation from the default scroll suites so timed scroll benchmarks collect no screenshots or extra events. It records three distinct signals on a common monotonic clock with explicit clock-calibration uncertainty:
+
+1. **Browser FCP** (`first-contentful-paint` paint entry).
+2. **First observed correct DOM row** (first non-empty row 0 `firstname` cell verified independently of the candidate image against the native App Worker `MainStore` in Neo or the passive `data.worker` payload in React).
+3. **First sampled readable frame** (CDP `Page.startScreencast` lossless PNG frames started *before* navigation, matched across the full cell interior and text bounding box against the unobscured settled confirmation crop, keeping the preceding nonmatching frame and reporting the discrete sampling bracket `[precedingNonmatchingMs - clockUncertaintyMs, firstReadableFrameMs + clockUncertaintyMs]`).
+
+#### Epistemic & Signal-Separation Safeguards
+
+- **Conservative exact-crop witness:** An exact pixel match against the settled text crop is a conservative upper witness; a correct fallback font may have been human-readable earlier.
+- **No center-point hit-test shortcut:** Full-cell and full-text crop verification rejects both opaque panels (such as the real 360 px settings drawer while DOM checks still pass) and partial covers that leave the geometric text center exposed.
+- **Readability is not actionability:** Untimed transparent input-shield controls confirm that a byte-identical readable crop can still fail a real browser tap; readability and interaction (event source key and actual selection where supported) are reported as strictly separate signals.
+- **Emulation and presentation boundaries:** Results come from headless Chromium desktop viewport emulation (`360 × 800`, `390 × 844`, `1280 × 720` CSS px) using sampled compositor PNG frames—not real mobile hardware, mobile GPU queues, or physical display scanout. Any missing attempt, skipped frame, unsupported metric, or overlapping uncertainty interval between arms forbids awarding a winner (`inconclusive`).
