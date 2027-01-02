@@ -88,7 +88,31 @@
       }
     },
     "turns": { "type": ["integer", "null"], "minimum": 0 },
-    "costUsd": { "type": ["number", "null"], "minimum": 0 }
+    "costUsd": { "type": ["number", "null"], "minimum": 0 },
+    "reportedModel": { "$ref": "#/$defs/nullableString" },
+    "memoryMode": {
+      "enum": ["nothing", "workspace-markdown", "memory-core", null],
+      "description": "Memory surface mode for Memory Core benchmark arms."
+    },
+    "packageVersion": {
+      "$ref": "#/$defs/nullableString",
+      "description": "Pinned standalone package version (e.g. '1.0.0') for versioned Memory Core treatment arms."
+    },
+    "corpusSha": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 digest of the canonical seeded prior-record corpus, or null for the nothing control arm."
+    },
+    "splitId": { "$ref": "#/$defs/nullableString" },
+    "unsupportedModalities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/nonEmptyString" },
+      "description": "Modalities explicitly absent from the tested standalone package version."
+    },
+    "grading": {
+      "type": ["object", "null"],
+      "description": "Structured 4-stage Memory Core grading verdict, or null when the run did not reach grading."
+    }
   },
   "allOf": [
     {

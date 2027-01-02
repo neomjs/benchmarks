@@ -16,6 +16,7 @@
         "test:harness-contracts"                     : "node -e \"import('./scripts/run-benchmarks.mjs').then(m => m.ensurePortsFree())\" && CI=true FRAMEWORK=neo APP=bigData npx playwright test tests/benchmark-harness-contracts.spec.mjs --project=chromium-prod",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
+        "test:memory-core-benchmark"                 : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/memory-core-benchmark.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
         "test:reproduce-wrapper"                     : "node --test scripts/test-reproduce-wrapper.mjs",
         "test:shared-floor"                          : "node --test tests/utils/shared-floor.test.mjs",

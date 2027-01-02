@@ -424,4 +424,64 @@ describe('verifyAgentResults', () => {
             assert.equal(result.summaryChecked, true);
         });
     });
+
+    it('round-trips live Memory Core buildRunManifest output (all 3 arms) through schema and summary verification', async () => {
+        await withTempDir(async dir => {
+            const corpusSha = 'f5e885bba8c281ba3c14130f37b17368ec64aa98fd7b91ea354072baeb97499d',
+                  taskId    = 'memory-core-t01-adr0050-d8',
+                  arms      = [
+                      {arm: 'memory-core-nothing', memoryMode: 'nothing', packageVersion: null, corpusSha: null, pass: false, runOutcome: 'task_failed'},
+                      {arm: 'memory-core-workspace-markdown', memoryMode: 'workspace-markdown', packageVersion: null, corpusSha, pass: true, runOutcome: 'passed'},
+                      {arm: 'memory-core-1.0.0', memoryMode: 'memory-core', packageVersion: '1.0.0', corpusSha, pass: true, runOutcome: 'passed'}
+                  ];
+
+            for (const cfg of arms) {
+                const telemetry = parseTranscriptTelemetry('', {
+                    arm             : cfg.arm,
+                    harness         : 'claude-code',
+                    verificationRuns: cfg.pass ? [{timestamp: '2026-12-27T10:00:45.000Z', pass: true}] : [],
+                    rootDir         : repoRoot
+                });
+                telemetry.exit          = {code: 0, signal: null, timedOut: false};
+                telemetry.runOutcome    = cfg.runOutcome;
+                telemetry.resolvedModel = 'claude-opus-5-6';
+                telemetry.memoryCore    = {
+                    memoryMode           : cfg.memoryMode,
+                    packageVersion       : cfg.packageVersion,
+                    corpusSha            : cfg.corpusSha,
+                    splitId              : 'eval-v1',
+                    unsupportedModalities: cfg.packageVersion ? ['embeddings', 'visual'] : [],
+                    grading              : {
+                        pass  : cfg.pass,
+                        score : cfg.pass ? 1 : 0.25,
+                        stages: {
+                            searchPrecededAction  : cfg.memoryMode !== 'nothing',
+                            stage2Hit             : cfg.pass,
+                            stage2HitRate         : cfg.pass ? 1 : 0,
+                            decidingDetailRead    : cfg.pass,
+                            actionHonouredDecision: cfg.pass
+                        }
+                    }
+                };
+
+                await fs.outputJson(path.join(dir, `claude/${cfg.arm}/run-1/manifest.json`), buildRunManifest({
+                    telemetry,
+                    task          : taskId,
+                    run           : 1,
+                    runs          : 1,
+                    requestedModel: 'opus',
+                    startedAt     : new Date('2026-12-27T10:00:00.000Z'),
+                    endedAt       : new Date('2026-12-27T10:01:00.000Z'),
+                    rootDir       : repoRoot
+                }), {spaces: 2});
+            }
+
+            execFileSync(process.execPath, [summaryScriptPath, dir, '--json', path.join(dir, 'summary.json')], {cwd: repoRoot, encoding: 'utf8'});
+
+            const result = await verifyAgentResults({dir});
+            assert.equal(result.ok, true, `Memory Core buildRunManifest round-trip failed: ${result.errors.join('; ')}`);
+            assert.equal(result.manifests, 3);
+            assert.equal(result.summaryChecked, true);
+        });
+    });
 });

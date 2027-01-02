@@ -59,6 +59,7 @@ agent-benchmarks/
 ├── pending.schema.json
 ├── playwright.config.mjs
 ├── agent-benchmark-harness.spec.mjs
+├── memory-core-benchmark.spec.mjs
 ├── operate-task.spec.mjs
 ├── tasks/
 │   ├── grid-100k-multi-window/
@@ -66,6 +67,16 @@ agent-benchmarks/
 │   │   ├── data/
 │   │   │   └── generateRows.mjs
 │   │   └── verify.spec.mjs
+│   ├── memory-core/
+│   │   ├── grader.mjs
+│   │   ├── registry.mjs
+│   │   ├── seeder.mjs
+│   │   ├── stage2.mjs
+│   │   └── t01-adr0050-d8/
+│   │       ├── PROMPT.md
+│   │       ├── corpus.mjs
+│   │       ├── task.mjs
+│   │       └── workspace/
 │   └── operate-interactive-benchmark/
 │       ├── PROMPT.md
 │       ├── operations.mjs
@@ -76,6 +87,9 @@ agent-benchmarks/
 │   ├── arm-a-react-ag-grid-mcp/
 │   ├── arm-b-neo-kb-only/
 │   ├── arm-c-neo-kb-neural-link/
+│   ├── memory-core-nothing/
+│   ├── memory-core-workspace-markdown/
+│   ├── memory-core-1.0.0/
 │   ├── operate-neo-neural-link/
 │   ├── operate-neo-dom/
 │   ├── operate-react-dom/
@@ -216,3 +230,35 @@ Same-major pins across the non-Neo arms were refreshed alongside `neo.mjs@14.3.0
 | `vite` (`arm-a-react-ag-grid-mcp`, `apps/interactive-benchmark-react`) | `7.3.8` / `^7.3.8` | `8.4.6` | Breaking Rolldown major (`@vitejs/plugin-react` / build config migration outside `#38`). | 2026-12-26 |
 | `@tanstack/react-table` (`apps/interactive-benchmark-react`) | `^8.21.3` | `9.3.8` | Breaking major removes the `useReactTable` export used by `apps/interactive-benchmark-react`. | 2026-12-26 |
 | `typescript` (`apps/interactive-benchmark-angular`) | `~6.0.3` | `7.1.2` | Angular 22 (`@angular/compiler-cli` and `@angular/build`) requires `typescript >=6.0 <6.1`. | 2026-12-26 |
+
+---
+
+## 5. The Memory Core Benchmark (`memory-core-t01-adr0050-d8`)
+
+The Memory Core benchmark evaluates whether prior session decisions improve downstream engineering actions under identical knowledge across three clean-room arms:
+
+| Arm | Memory Surface | Package Version | Purpose |
+|---|---|---|---|
+| **`memory-core-nothing`** | None (`0` prior records, `corpusSha: null`, zero MCP servers) | `null` | Necessity control proving the task requires prior session knowledge |
+| **`memory-core-workspace-markdown`** | Prior records seeded into `./session-notes/*.md` (native file search, zero MCP servers) | `null` | Same-knowledge Markdown control with byte-equivalent `corpusSha` |
+| **`memory-core-1.0.0`** | `npx -y neo-memory-core@1.0.0` over stdio with isolated seeded `NEO_MC_DATA_ROOT` (`wal/wal-YYYY-MM-DD.jsonl`) | `1.0.0` (`unsupportedModalities: ['embeddings', 'visual']`) | Standalone zero-daemon JSONL WAL + SQLite FTS5 treatment arm (versioned additively so `1.1.0` lands beside `1.0.0`) |
+
+One pure seeder ([`tasks/memory-core/seeder.mjs`](./tasks/memory-core/seeder.mjs)) emits byte-equivalent canonical prior records (`corpusSha` identical on disk) for `workspace-markdown` and `memory-core-1.0.0` while staging only `PROMPT.md` (never corpus or grader sources) inside the run's temporary stage root. After agent exit, [`tasks/memory-core/grader.mjs`](./tasks/memory-core/grader.mjs) scores four independent stages (`searchPrecededAction`, deterministic `stage2Hit` / `stage2HitRate` replaying the agent's own transcript queries against the seeded SQLite FTS5 index or workspace Markdown files, `decidingDetailRead`, and `actionHonouredDecision`) alongside Task 1's four independent assertions (`distinction`, `source`, `workingAction`, `refusedUngrantedChange`).
+
+`scripts/generate-agent-benchmark-summary.mjs` aggregates within-family arm deltas, deterministic Stage-2 hit rates, and the pre-registered two-sided exact binomial sign test over paired tasks (`totalPairedTasks >= 20`, `p <= 0.03125` — passes at `>= 6/0`, fails at `5/0` with `p = 0.0625`, reports `insufficient-pairs` below 20 paired tasks).
+
+```bash
+# Run Task 1 across all three Memory Core arms on Gemini CLI
+node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
+  --run-all \
+  --task memory-core-t01-adr0050-d8 \
+  --harness gemini \
+  --runs 1 \
+  --out-dir ./agent-benchmarks/results
+
+# Regenerate summary.json including Memory Core arm deltas and sign-test statistics
+npm run agent-benchmark:summary
+
+# Run the Memory Core harness, seeder, Stage-2 replay, grader, and sign-test unit suite
+npm run test:memory-core-benchmark
+```
