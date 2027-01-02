@@ -327,16 +327,37 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
         expect(armCNeoConfig.useAiClient).toBe('development');
 
         // Verify every declared MCP server starts and answers JSON-RPC initialize over stdio, under the name its package reports,
-        // launched as the arm would launch it (ports of its own, so the Neural Link bridge never takes the host's)
-        const mcpServerInfoNames = {'ag-mcp': 'ag-grid-mcp', 'neural-link': 'neo-neural-link', playwright: 'Playwright'};
+        // launched as the arm would launch it (ports and data roots of its own, so host state is never touched)
+        const mcpServerInfoNames = {
+            'ag-mcp'     : 'ag-grid-mcp',
+            'neural-link': 'neo-neural-link',
+            'memory-core': 'neo-memory-core-standalone',
+            playwright   : 'Playwright'
+        };
+        const tempMcDataRoot = path.join(os.tmpdir(), `neo-agent-bench-mc-init-${Date.now()}`);
 
-        for (const arm of ARMS) {
-            const descriptors = expectedArmMcpDescriptors(arm, {nlPort: await getFreePort(), cdpPort: await getFreePort()});
+        try {
+            for (const arm of ARMS) {
+                const descriptors = expectedArmMcpDescriptors(arm, {
+                    nlPort   : await getFreePort(),
+                    cdpPort  : await getFreePort(),
+                    dataRoot : tempMcDataRoot,
+                    workspace: 'memory-core-benchmark'
+                });
 
-            for (const [serverName, {command, args, env}] of Object.entries(descriptors)) {
-                const [init] = await talkToMcpServer({command, args, env, cwd: path.join(ROOT_DIR, 'agent-benchmarks/arms', arm)});
-                expect(init.result?.serverInfo?.name, `${arm} ${serverName}`).toBe(mcpServerInfoNames[serverName]);
+                for (const [serverName, {command, args, env}] of Object.entries(descriptors)) {
+                    const [init] = await talkToMcpServer({
+                        command,
+                        args,
+                        env,
+                        cwd      : path.join(ROOT_DIR, 'agent-benchmarks/arms', arm),
+                        timeoutMs: 25000
+                    });
+                    expect(init.result?.serverInfo?.name, `${arm} ${serverName}`).toBe(mcpServerInfoNames[serverName]);
+                }
             }
+        } finally {
+            await fs.remove(tempMcDataRoot);
         }
 
         // Verify all three arm starter workspaces boot their dev servers and serve 200 OK
@@ -398,7 +419,12 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
             }
 
             const staged      = await stageArmWorkspace({arm, installDeps: false}),
-                  descriptors = expectedArmMcpDescriptors(arm, {nlPort: staged.nlPort, cdpPort: staged.cdpPort});
+                  descriptors = expectedArmMcpDescriptors(arm, {
+                      nlPort   : staged.nlPort,
+                      cdpPort  : staged.cdpPort,
+                      dataRoot : staged.memoryDataRoot,
+                      workspace: staged.memoryWorkspace
+                  });
 
             try {
                 expect(expectedArmMcpServers(arm)).toEqual(declared);
@@ -435,7 +461,7 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
 
                 // No placeholder is left in what a harness reads, and a Playwright MCP server attaches to the DevTools endpoint the runner opens on the staged port
                 for (const harnessFile of ['.mcp.json', '.codex/config.toml', '.gemini/settings.json']) {
-                    expect(await fs.readFile(path.join(staged.armDir, harnessFile), 'utf8'), `${arm} ${harnessFile}`).not.toMatch(/\{(?:cdpPort|port)\}/);
+                    expect(await fs.readFile(path.join(staged.armDir, harnessFile), 'utf8'), `${arm} ${harnessFile}`).not.toMatch(/\{(?:cdpPort|port|dataRoot|workspace)\}/);
                 }
                 if (declared.includes('playwright')) {
                     const playwrightArgs = claudeMcp.mcpServers.playwright.args;
@@ -449,12 +475,12 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
     });
 
     test('the arm and task declarations agree with each other and with the files they name', async () => {
-        for (const [task, {promptPath, agentPrompt, verifySpec, checker}] of Object.entries(TASK_DECLARATIONS)) {
-            // a task is judged one way: by a suite its agent runs, or by a checker the runner reads the page with
-            expect(Boolean(verifySpec) !== Boolean(checker), task).toBe(true);
+        for (const [task, {promptPath, agentPrompt, verifySpec, checker, grader, seeder}] of Object.entries(TASK_DECLARATIONS)) {
+            // a task is judged one way: by a suite its agent runs, by a checker the runner reads the page with, or by a Memory Core grader
+            expect([verifySpec, checker, grader].filter(Boolean), task).toHaveLength(1);
             expect(agentPrompt, task).toContain('{promptPath}');
 
-            for (const file of [promptPath, verifySpec, checker].filter(Boolean)) {
+            for (const file of [promptPath, verifySpec, checker, grader, seeder].filter(Boolean)) {
                 expect(await fs.pathExists(path.join(ROOT_DIR, file)), `${task}: ${file}`).toBe(true);
             }
 
@@ -464,18 +490,27 @@ test.describe('3-Arm Coding-Agent Benchmark Harness (#2)', () => {
                 expect(typeof checkerModule.checkOperateEndState, checker).toBe('function');
                 expect(typeof checkerModule.readGridState, checker).toBe('function');
             }
+            if (grader) {
+                const graderModule = await import(pathToFileURL(path.join(ROOT_DIR, grader)).href);
+                expect(typeof graderModule.gradeMemoryCoreRun, grader).toBe('function');
+            }
+            if (seeder) {
+                const seederModule = await import(pathToFileURL(path.join(ROOT_DIR, seeder)).href);
+                expect(typeof seederModule.seedMemoryCoreWorkspace, seeder).toBe('function');
+            }
         }
 
         const transcriptFlags = new Set();
 
         for (const arm of ARMS) {
-            const {task, app, stack, neuralLink, transcriptFlag, mcpServers} = ARM_DECLARATIONS[arm];
+            const {task, app, stack, memoryMode, neuralLink, transcriptFlag, mcpServers} = ARM_DECLARATIONS[arm];
 
-            // an arm builds its own app and is verified by its agent, or operates an app the runner serves and is scored by the runner
+            // an arm builds its own app, operates an app the runner serves, or runs a Memory Core evaluation
             expect(Object.keys(TASK_DECLARATIONS), arm).toContain(task);
-            expect(Boolean(app) !== Boolean(stack), `${arm} builds or operates`).toBe(true);
+            expect([app, stack, memoryMode].filter(Boolean), `${arm} mode`).toHaveLength(1);
             expect(Boolean(app), arm).toBe(Boolean(TASK_DECLARATIONS[task].verifySpec));
             expect(Boolean(stack), arm).toBe(Boolean(TASK_DECLARATIONS[task].checker));
+            expect(Boolean(memoryMode), arm).toBe(Boolean(TASK_DECLARATIONS[task].grader));
 
             if (stack) {
                 expect(Object.keys(APPS), arm).toContain(stack);

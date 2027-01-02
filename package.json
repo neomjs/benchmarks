@@ -18,6 +18,7 @@
         "test:big-data-heap-contracts"               : "FRAMEWORK=none PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/big-data-heap-contracts/playwright-results.json NEO_BENCHMARK_SYSTEM_INFO_FILE=test-results/big-data-heap-contracts/benchmark-system-info.json npx playwright test tests/big-data-heap-contracts.spec.mjs --project=chromium-prod --workers=1 --retries=0 --output test-results/big-data-heap-contracts/playwright",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
+        "test:memory-core-benchmark"                 : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/memory-core-benchmark.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
         "test:reproduce-wrapper"                     : "node --test scripts/test-reproduce-wrapper.mjs",
         "test:shared-floor"                          : "node --test tests/utils/shared-floor.test.mjs",

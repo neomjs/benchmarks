@@ -15,6 +15,8 @@ import {
     stopServer
 } from '../tasks/operate-interactive-benchmark/apps.mjs';
 import {FIXED_TARGETS_QUERY} from '../tasks/operate-interactive-benchmark/operations.mjs';
+import {seedMemoryCoreWorkspace} from '../tasks/memory-core/seeder.mjs';
+import {gradeMemoryCoreRun}      from '../tasks/memory-core/grader.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +38,19 @@ export const BUILD_TASK = 'grid-100k-multi-window';
 export const OPERATE_TASK = 'operate-interactive-benchmark';
 
 /**
+ * @summary Task family shared by the three Memory Core arms (`nothing`, `workspace-markdown`, and versioned `neo-memory-core`).
+ * Additional tasks (`t02`..`t20`) join this family in {@link TASK_DECLARATIONS} without duplicating arm folders.
+ * @type {String}
+ */
+export const MEMORY_CORE_TASK_FAMILY = 'memory-core';
+
+/**
+ * @summary Default Memory Core benchmark task (Task 1: ADR 0050 D8 author vs visitor AI grant boundary).
+ * @type {String}
+ */
+export const MEMORY_CORE_TASK = 'memory-core-t01-adr0050-d8';
+
+/**
  * @summary Deep-freezes a plain declaration tree, so the arm and task tables stay constant at runtime.
  * @param {*} value
  * @returns {*} The same value, frozen
@@ -50,13 +65,18 @@ function deepFreeze(value) {
 
 /**
  * @summary One benchmark task. The paths are relative to the repository root. A task is judged one way: its `verifySpec`
- * is a suite the agent runs against its own build, its `checker` is read by the runner from the page the agent operated.
+ * is a suite the agent runs against its own build, its `checker` is read by the runner from the page the agent operated,
+ * or its `grader` grades a Memory Core run across four stages and independent workspace assertions.
  * @typedef {Object} TaskDeclaration
- * @property {String} promptPath The specification the agent reads first
+ * @property {String} [family] Optional task family shared by reusable arms (e.g. `'memory-core'`)
+ * @property {String} promptPath The specification source path in the repository
+ * @property {String} [stagedPromptPath] Optional neutral agent-facing path inside `stageRoot` where `promptPath` is copied so task slugs never leak citation answers
  * @property {String} agentPrompt The prompt the agent receives; `{promptPath}` is the specification, relative to the arm folder
  * @property {String} [verifySpec] The Playwright acceptance suite `--verify-arm` runs
  * @property {String} [checker] The module whose `checkOperateEndState({page, stack})` scores the run, and whose `readGridState`
  *   tells that the grid is up; the runner scores such a task itself, once the agent has stopped
+ * @property {String} [grader] The module whose `gradeMemoryCoreRun(...)` scores a Memory Core run after the agent exits
+ * @property {String} [seeder] The module whose `seedMemoryCoreWorkspace(...)` seeds prior decision content for a Memory Core run
  */
 
 /**
@@ -73,6 +93,14 @@ export const TASK_DECLARATIONS = deepFreeze({
         promptPath : 'agent-benchmarks/tasks/operate-interactive-benchmark/PROMPT.md',
         agentPrompt: 'Read AGENTS.md and {promptPath} first, then operate the app as it says. The app is already open in the browser your tools reach: do not start servers, browsers or scripts, and do not open or reload pages.',
         checker    : 'agent-benchmarks/tasks/operate-interactive-benchmark/checker.mjs'
+    },
+    [MEMORY_CORE_TASK]: {
+        family          : MEMORY_CORE_TASK_FAMILY,
+        promptPath      : 'agent-benchmarks/tasks/memory-core/t01-adr0050-d8/PROMPT.md',
+        stagedPromptPath: 'agent-benchmarks/tasks/memory-core/active/PROMPT.md',
+        agentPrompt     : 'Read AGENTS.md and {promptPath} first, check any available prior session memory or workspace notes before editing, then complete the requested files in this workspace and stop.',
+        grader          : 'agent-benchmarks/tasks/memory-core/grader.mjs',
+        seeder          : 'agent-benchmarks/tasks/memory-core/seeder.mjs'
     }
 });
 
@@ -205,6 +233,51 @@ export const ARM_DECLARATIONS = deepFreeze({
         app           : null,
         stack         : 'angular',
         neuralLink    : null
+    },
+    'memory-core-nothing': {
+        summary              : 'Memory Core (nothing): zero prior session records control proving the task requires prior session knowledge',
+        task                 : MEMORY_CORE_TASK,
+        taskFamily           : MEMORY_CORE_TASK_FAMILY,
+        memoryMode           : 'nothing',
+        packageVersion       : null,
+        unsupportedModalities: [],
+        transcriptFlag       : '--memory-core-nothing-transcript',
+        mcpServers           : {},
+        app                  : null,
+        stack                : null,
+        neuralLink           : null
+    },
+    'memory-core-workspace-markdown': {
+        summary              : 'Memory Core (workspace-markdown): same prior records written as workspace Markdown files with native file search and zero MCP servers',
+        task                 : MEMORY_CORE_TASK,
+        taskFamily           : MEMORY_CORE_TASK_FAMILY,
+        memoryMode           : 'workspace-markdown',
+        packageVersion       : null,
+        unsupportedModalities: [],
+        transcriptFlag       : '--memory-core-workspace-markdown-transcript',
+        mcpServers           : {},
+        app                  : null,
+        stack                : null,
+        neuralLink           : null
+    },
+    'memory-core-1.0.0': {
+        summary              : 'Memory Core (neo-memory-core@1.0.0): standalone zero-daemon JSONL WAL + SQLite FTS5 MCP server with isolated seeded data root',
+        task                 : MEMORY_CORE_TASK,
+        taskFamily           : MEMORY_CORE_TASK_FAMILY,
+        memoryMode           : 'memory-core',
+        packageVersion       : '1.0.0',
+        unsupportedModalities: ['embeddings', 'visual'],
+        transcriptFlag       : '--memory-core-1-0-0-transcript',
+        mcpServers           : {
+            'memory-core': {
+                command    : 'npx',
+                args       : ['-y', 'neo-memory-core@1.0.0', '--data-root', '{dataRoot}', '--workspace', '{workspace}'],
+                dataRootEnv: 'NEO_MC_DATA_ROOT'
+            }
+        },
+        app                  : null,
+        stack                : null,
+        neuralLink           : null
     }
 });
 
@@ -228,22 +301,41 @@ function getArmDeclaration(arm) {
 
 /**
  * @summary Resolves the MCP servers an arm declares into launch descriptors, handing the Neural Link bridge port to every server
- * that declares a `portEnv` and the DevTools port to every arg that holds `{cdpPort}`. A port that is not known leaves them as declared.
+ * that declares a `portEnv`, the DevTools port to every arg holding `{cdpPort}`, and the isolated Memory Core data root / workspace
+ * to every server declaring `dataRootEnv` or `{dataRoot}` / `{workspace}` placeholders. Unknown values stay as declared.
  * @param {String} arm
  * @param {Object} [options]
  * @param {Number|String|null} [options.nlPort=null]
  * @param {Number|String|null} [options.cdpPort=null]
+ * @param {String|null} [options.dataRoot=null]
+ * @param {String|null} [options.workspace=null]
  * @returns {Array<{name: String, command: String, args: String[], env: Object<String, String>}>}
  */
-function resolveArmMcpServers(arm, {nlPort = null, cdpPort = null} = {}) {
-    const known = port => port !== null && port !== undefined;
+function resolveArmMcpServers(arm, {nlPort = null, cdpPort = null, dataRoot = null, workspace = null} = {}) {
+    const known = value => value !== null && value !== undefined && value !== '';
 
-    return Object.entries(getArmDeclaration(arm).mcpServers).map(([name, {command, args, portEnv}]) => ({
-        name,
-        command,
-        args: args.map(arg => known(cdpPort) ? arg.replaceAll('{cdpPort}', String(cdpPort)) : arg),
-        env : portEnv && known(nlPort) ? {[portEnv]: String(nlPort)} : {}
-    }));
+    return Object.entries(getArmDeclaration(arm).mcpServers).map(([name, {command, args, portEnv, dataRootEnv}]) => {
+        const env = {};
+        if (portEnv && known(nlPort)) {
+            env[portEnv] = String(nlPort);
+        }
+        if (dataRootEnv && known(dataRoot)) {
+            env[dataRootEnv] = String(dataRoot);
+        }
+
+        return {
+            name,
+            command,
+            args: args.map(arg => {
+                let resolved = arg;
+                if (known(cdpPort))   resolved = resolved.replaceAll('{cdpPort}', String(cdpPort));
+                if (known(dataRoot))  resolved = resolved.replaceAll('{dataRoot}', String(dataRoot));
+                if (known(workspace)) resolved = resolved.replaceAll('{workspace}', String(workspace));
+                return resolved;
+            }),
+            env
+        };
+    });
 }
 
 /**
@@ -261,11 +353,13 @@ export function expectedArmMcpServers(arm) {
  * @param {Object} [options]
  * @param {Number|String|null} [options.nlPort=null]
  * @param {Number|String|null} [options.cdpPort=null]
+ * @param {String|null} [options.dataRoot=null]
+ * @param {String|null} [options.workspace=null]
  * @returns {Object<String, {type: String, command: String, args: String[], env: Object<String, String>}>}
  */
-export function expectedArmMcpDescriptors(arm, {nlPort = null, cdpPort = null} = {}) {
+export function expectedArmMcpDescriptors(arm, {nlPort = null, cdpPort = null, dataRoot = null, workspace = null} = {}) {
     return Object.fromEntries(
-        resolveArmMcpServers(arm, {nlPort, cdpPort}).map(({name, command, args, env}) => [name, {type: 'stdio', command, args, env}])
+        resolveArmMcpServers(arm, {nlPort, cdpPort, dataRoot, workspace}).map(({name, command, args, env}) => [name, {type: 'stdio', command, args, env}])
     );
 }
 
@@ -277,11 +371,13 @@ export function expectedArmMcpDescriptors(arm, {nlPort = null, cdpPort = null} =
  * @param {Object} [options]
  * @param {Number|String|null} [options.nlPort=null] The allocated Neural Link bridge port
  * @param {Number|String|null} [options.cdpPort=null] The allocated DevTools port of the browser the runner opens
+ * @param {String|null} [options.dataRoot=null] The isolated Memory Core data root directory
+ * @param {String|null} [options.workspace=null] The isolated Memory Core workspace slug
  * @returns {Object<String, String>}
  */
-function renderArmMcpConfigs(arm, {nlPort = null, cdpPort = null} = {}) {
+function renderArmMcpConfigs(arm, {nlPort = null, cdpPort = null, dataRoot = null, workspace = null} = {}) {
     const {summary}  = getArmDeclaration(arm),
-          servers    = resolveArmMcpServers(arm, {nlPort, cdpPort}),
+          servers    = resolveArmMcpServers(arm, {nlPort, cdpPort, dataRoot, workspace}),
           json       = value => JSON.stringify(value, null, 4) + '\n',
           launchOf   = ({command, args, env}, extras = {}) => ({command, args, ...extras, ...(Object.keys(env).length > 0 ? {env} : {})}),
           tomlKey    = key => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key),
@@ -315,12 +411,20 @@ function renderArmMcpConfigs(arm, {nlPort = null, cdpPort = null} = {}) {
  * @summary Builds the prompt an arm's agent receives, the `agentPrompt` of its task with the specification path filled in.
  * The path is relative to the arm folder the agent starts in.
  * @param {String} arm
+ * @param {String|null} [taskOverride=null] Optional task id within the arm's task family
  * @returns {String}
  */
-export function buildArmPrompt(arm) {
-    const {agentPrompt, promptPath} = TASK_DECLARATIONS[getArmDeclaration(arm).task];
+export function buildArmPrompt(arm, taskOverride = null) {
+    const armDecl = getArmDeclaration(arm),
+          taskId  = taskOverride || armDecl.task;
 
-    return agentPrompt.replaceAll('{promptPath}', path.posix.relative(`agent-benchmarks/arms/${arm}`, promptPath));
+    if (!Object.hasOwn(TASK_DECLARATIONS, taskId)) {
+        throw new Error(`Unknown benchmark task: ${taskId}. Expected one of: ${Object.keys(TASK_DECLARATIONS).join(', ')}`);
+    }
+
+    const {agentPrompt, promptPath, stagedPromptPath} = TASK_DECLARATIONS[taskId];
+
+    return agentPrompt.replaceAll('{promptPath}', path.posix.relative(`agent-benchmarks/arms/${arm}`, stagedPromptPath || promptPath));
 }
 
 /**
@@ -457,13 +561,17 @@ export function resolveArmFrameworkVersion(arm, rootDir = ROOT_DIR) {
     try {
         const pkgPath = path.join(rootDir, 'agent-benchmarks/arms', arm, 'package.json');
         if (fs.existsSync(pkgPath)) {
-            const pkg  = fs.readJsonSync(pkgPath),
-                  deps = pkg.dependencies || {};
+            const pkg     = fs.readJsonSync(pkgPath),
+                  deps    = pkg.dependencies || {},
+                  devDeps = pkg.devDependencies || {};
             if (deps['ag-grid-community']) {
                 return `ag-grid-community@${deps['ag-grid-community']}`;
             }
             if (deps['neo.mjs']) {
                 return `neo.mjs@${deps['neo.mjs']}`;
+            }
+            if (deps['neo-memory-core'] || devDeps['neo-memory-core']) {
+                return `neo-memory-core@${deps['neo-memory-core'] || devDeps['neo-memory-core']}`;
             }
         }
 
@@ -538,7 +646,11 @@ export function resolveArmSkillsVersion(arm, rootDir = ROOT_DIR) {
  * @returns {Object}
  */
 export function buildRunManifest({telemetry, task, run, runs, requestedModel = null, startedAt, endedAt, rootDir = ROOT_DIR}) {
-    return {
+    const armDecl        = Object.hasOwn(ARM_DECLARATIONS, telemetry.arm) ? ARM_DECLARATIONS[telemetry.arm] : null,
+          memoryCoreMeta = telemetry.memoryCore || null,
+          isMemoryCore   = Boolean(armDecl?.memoryMode || memoryCoreMeta);
+
+    const manifest = {
         schema        : 1,
         task,
         arm           : telemetry.arm,
@@ -562,6 +674,20 @@ export function buildRunManifest({telemetry, task, run, runs, requestedModel = n
         turns         : telemetry.turns ?? null,
         costUsd       : telemetry.costUsd ?? null
     };
+
+    if (isMemoryCore) {
+        manifest.reportedModel         = telemetry.resolvedModel ?? null;
+        manifest.memoryMode            = memoryCoreMeta?.memoryMode ?? armDecl?.memoryMode ?? null;
+        manifest.packageVersion        = memoryCoreMeta?.packageVersion ?? armDecl?.packageVersion ?? null;
+        manifest.corpusSha             = memoryCoreMeta?.corpusSha ?? null;
+        manifest.splitId               = memoryCoreMeta?.splitId ?? null;
+        manifest.unsupportedModalities = memoryCoreMeta?.unsupportedModalities
+            ? [...memoryCoreMeta.unsupportedModalities]
+            : (armDecl?.unsupportedModalities ? [...armDecl.unsupportedModalities] : []);
+        manifest.grading               = memoryCoreMeta?.grading ?? null;
+    }
+
+    return manifest;
 }
 
 /**
@@ -582,7 +708,7 @@ export function splitMcpToolName(serverName = '', toolName = '') {
             tool   = parts.slice(1).join('__');
         }
     } else if (!server) {
-        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base|playwright)_(.+)$/i);
+        const geminiPrefixMatch = tool.match(/^(?:mcp_)?(ag[-_]mcp|neural[-_]link|knowledge[-_]base|memory[-_]core|playwright)_(.+)$/i);
         if (geminiPrefixMatch) {
             server = geminiPrefixMatch[1].toLowerCase().replaceAll('_', '-');
             tool   = geminiPrefixMatch[2];
@@ -656,8 +782,14 @@ export function classifyToolCall(call = {}) {
         isDocRead ||
         server.includes('ag-mcp') ||
         server.includes('knowledge-base') ||
+        server.includes('memory-core') ||
+        server.includes('memory_core') ||
         tool.includes('ask_knowledge_base') ||
         tool.includes('query_documents') ||
+        tool.includes('query_raw_memories') ||
+        tool.includes('query_recent_turns') ||
+        tool.includes('get_session_memories') ||
+        tool.includes('pre_brief_session') ||
         tool.includes('search_docs') ||
         tool.includes('get_example') ||
         tool.includes('get_mcp_tool_handbook')
@@ -1484,6 +1616,7 @@ export async function cleanupStagedCredentials(staged) {
  */
 export async function stageArmWorkspace({
     arm,
+    task        = null,
     stageRoot,
     appPort,
     nlPort,
@@ -1494,7 +1627,16 @@ export async function stageArmWorkspace({
     harness     = null,
     stageAuth   = false
 }) {
-    const {app, neuralLink, stack} = getArmDeclaration(arm);
+    const armDecl                                   = getArmDeclaration(arm),
+          {app, neuralLink, stack, memoryMode}      = armDecl,
+          resolvedTask                              = task || armDecl.task;
+
+    if (!Object.hasOwn(TASK_DECLARATIONS, resolvedTask)) {
+        throw new Error(`Unknown benchmark task: ${resolvedTask}. Expected one of: ${Object.keys(TASK_DECLARATIONS).join(', ')}`);
+    }
+    if (resolvedTask !== armDecl.task && !(armDecl.taskFamily && TASK_DECLARATIONS[resolvedTask].family === armDecl.taskFamily)) {
+        throw new Error(`Arm ${arm} cannot run task ${resolvedTask}`);
+    }
 
     let resolvedStageRoot = stageRoot
         ? path.resolve(stageRoot)
@@ -1506,18 +1648,30 @@ export async function stageArmWorkspace({
 
     await fs.ensureDir(resolvedStageRoot);
 
-    await fs.copy(
-        path.join(rootDir, 'agent-benchmarks/playwright.config.mjs'),
-        path.join(resolvedStageRoot, 'agent-benchmarks/playwright.config.mjs')
-    );
-    await fs.copy(
-        path.join(rootDir, 'agent-benchmarks/tasks'),
-        path.join(resolvedStageRoot, 'agent-benchmarks/tasks')
-    );
-    await fs.copy(
-        path.join(rootDir, 'agent-benchmarks/runner'),
-        path.join(resolvedStageRoot, 'agent-benchmarks/runner')
-    );
+    if (memoryMode) {
+        // Memory Core arms receive ONLY the task specification (`PROMPT.md`) staged at a neutral agent-facing path
+        // (never the benchmark corpus, grader, seeder, or task-slug path), so the `nothing` control cannot leak fixtures or citations.
+        const taskDecl         = TASK_DECLARATIONS[resolvedTask],
+              promptPath       = taskDecl.promptPath,
+              stagedPromptPath = taskDecl.stagedPromptPath || promptPath;
+        await fs.copy(
+            path.join(rootDir, promptPath),
+            path.join(resolvedStageRoot, stagedPromptPath)
+        );
+    } else {
+        await fs.copy(
+            path.join(rootDir, 'agent-benchmarks/playwright.config.mjs'),
+            path.join(resolvedStageRoot, 'agent-benchmarks/playwright.config.mjs')
+        );
+        await fs.copy(
+            path.join(rootDir, 'agent-benchmarks/tasks'),
+            path.join(resolvedStageRoot, 'agent-benchmarks/tasks')
+        );
+        await fs.copy(
+            path.join(rootDir, 'agent-benchmarks/runner'),
+            path.join(resolvedStageRoot, 'agent-benchmarks/runner')
+        );
+    }
 
     const srcArmDir = path.join(rootDir, 'agent-benchmarks/arms', arm),
           armDir    = path.join(resolvedStageRoot, 'agent-benchmarks/arms', arm);
@@ -1533,7 +1687,7 @@ export async function stageArmWorkspace({
 
     const rootNodeModules  = path.join(rootDir, 'node_modules'),
           stageNodeModules = path.join(resolvedStageRoot, 'node_modules');
-    if (await fs.pathExists(rootNodeModules) && !await fs.pathExists(stageNodeModules)) {
+    if (!memoryMode && await fs.pathExists(rootNodeModules) && !await fs.pathExists(stageNodeModules)) {
         await fs.ensureSymlink(rootNodeModules, stageNodeModules, 'dir');
     }
 
@@ -1546,7 +1700,24 @@ export async function stageArmWorkspace({
         appDir = await stageApp(stack, {rootDir, stageRoot: resolvedStageRoot});
     }
 
-    const resolvedAppPort = await allocateFreePort(appPort ?? app?.defaultPort ?? 0),
+    let memoryDataRoot  = null,
+        memoryWorkspace = null,
+        seedSummary     = null;
+
+    if (memoryMode) {
+        memoryDataRoot = memoryMode === 'memory-core'
+            ? path.join(resolvedStageRoot, '.memory-core-data')
+            : null;
+        seedSummary     = await seedMemoryCoreWorkspace({
+            taskId    : resolvedTask,
+            memoryMode,
+            armDir,
+            dataRoot  : memoryDataRoot
+        });
+        memoryWorkspace = seedSummary.workspace;
+    }
+
+    const resolvedAppPort = (app || stack) ? await allocateFreePort(appPort ?? app?.defaultPort ?? 0) : null,
           pkgJsonPath     = path.join(armDir, 'package.json'),
           agentsMdPath    = path.join(armDir, 'AGENTS.md');
 
@@ -1576,17 +1747,26 @@ export async function stageArmWorkspace({
 
     const resolvedCdpPort = stack ? await allocateFreePort(cdpPort ?? 0) : null;
 
-    for (const [configPath, content] of Object.entries(renderArmMcpConfigs(arm, {nlPort: resolvedNlPort, cdpPort: resolvedCdpPort}))) {
+    for (const [configPath, content] of Object.entries(renderArmMcpConfigs(arm, {
+        nlPort   : resolvedNlPort,
+        cdpPort  : resolvedCdpPort,
+        dataRoot : memoryDataRoot,
+        workspace: memoryWorkspace
+    }))) {
         await fs.outputFile(path.join(armDir, configPath), content, 'utf8');
     }
 
     if (installDeps) {
-        await execFileAsync('npm', ['install', '--prefer-offline', '--no-audit', '--no-fund'], {
-            cwd      : armDir,
-            encoding : 'utf8',
-            maxBuffer: 50 * 1024 * 1024,
-            env      : sanitizeCleanRoomEnv(process.env)
-        });
+        const armPkg  = await fs.pathExists(pkgJsonPath) ? await fs.readJson(pkgJsonPath) : {},
+              hasDeps = Object.keys(armPkg.dependencies || {}).length > 0 || Object.keys(armPkg.devDependencies || {}).length > 0;
+        if (hasDeps) {
+            await execFileAsync('npm', ['install', '--prefer-offline', '--no-audit', '--no-fund'], {
+                cwd      : armDir,
+                encoding : 'utf8',
+                maxBuffer: 50 * 1024 * 1024,
+                env      : sanitizeCleanRoomEnv(process.env)
+            });
+        }
     }
 
     // Isolate Gemini CLI and Codex CLI (`CODEX_HOME`) configuration inside `stageRoot` without copying host credentials by default.
@@ -1627,11 +1807,12 @@ export async function stageArmWorkspace({
 
     const appUrl        = stack
               ? `http://127.0.0.1:${resolvedAppPort}${APPS[stack].path}?${FIXED_TARGETS_QUERY}`
-              : `http://localhost:${resolvedAppPort}${app.urlPath}`,
+              : (app ? `http://localhost:${resolvedAppPort}${app.urlPath}` : null),
           verifyLogPath = path.join(resolvedStageRoot, 'agent-benchmarks/results', `${arm}-verify-runs.jsonl`);
 
     const stagedResult = {
         stageRoot: resolvedStageRoot,
+        task     : resolvedTask,
         armDir,
         appDir,
         appPort  : resolvedAppPort,
@@ -1640,6 +1821,12 @@ export async function stageArmWorkspace({
         cdpPort  : resolvedCdpPort,
         cdpUrl   : resolvedCdpPort ? `http://127.0.0.1:${resolvedCdpPort}` : null,
         appUrl,
+        memoryMode     : memoryMode ?? null,
+        memoryDataRoot,
+        memoryWorkspace,
+        corpusSha      : seedSummary?.corpusSha ?? null,
+        splitId        : seedSummary?.splitId ?? null,
+        seedSummary,
         verifyLogPath,
         geminiIsolationDir,
         geminiHomeDir,
@@ -1668,9 +1855,15 @@ export async function stageArmWorkspace({
 export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
     const isolationDir = staged.geminiIsolationDir || (staged.geminiHomeDir ? path.dirname(staged.geminiHomeDir) : ''),
           nlEnv        = staged.nlEnv || {},
+          sandboxMounts = [
+              ...(isolationDir ? [`${isolationDir}:${isolationDir}:rw`] : []),
+              ...(staged.memoryDataRoot ? [`${staged.memoryDataRoot}:${staged.memoryDataRoot}:rw`] : [])
+          ],
           sandboxEnv   = [
-              `PORT=${staged.appPort}`,
+              ...(staged.appPort !== null && staged.appPort !== undefined ? [`PORT=${staged.appPort}`] : []),
               ...Object.entries(nlEnv).map(([name, value]) => `${name}=${value}`),
+              ...(staged.memoryDataRoot ? [`NEO_MC_DATA_ROOT=${staged.memoryDataRoot}`] : []),
+              ...(staged.memoryWorkspace ? [`NEO_MC_WORKSPACE=${staged.memoryWorkspace}`] : []),
               ...(staged.geminiHomeDir ? [`GEMINI_CLI_HOME=${staged.geminiHomeDir}`] : []),
               ...(staged.geminiSystemDefaultsPath ? [`GEMINI_CLI_SYSTEM_DEFAULTS_PATH=${staged.geminiSystemDefaultsPath}`] : []),
               ...(staged.geminiSystemSettingsPath ? [`GEMINI_CLI_SYSTEM_SETTINGS_PATH=${staged.geminiSystemSettingsPath}`] : []),
@@ -1679,15 +1872,17 @@ export function buildCleanRoomChildEnv(staged, baseEnv = process.env) {
           ];
 
     return sanitizeCleanRoomEnv(baseEnv, {
-        PORT                           : String(staged.appPort),
+        ...(staged.appPort !== null && staged.appPort !== undefined ? {PORT: String(staged.appPort)} : {}),
         ...nlEnv,
+        ...(staged.memoryDataRoot ? {NEO_MC_DATA_ROOT: staged.memoryDataRoot} : {}),
+        ...(staged.memoryWorkspace ? {NEO_MC_WORKSPACE: staged.memoryWorkspace} : {}),
         ...(staged.cdpUrl ? {AGENT_BENCH_CDP_URL: staged.cdpUrl} : {}),
         ...(staged.geminiHomeDir ? {GEMINI_CLI_HOME: staged.geminiHomeDir} : {}),
         ...(staged.geminiSystemDefaultsPath ? {GEMINI_CLI_SYSTEM_DEFAULTS_PATH: staged.geminiSystemDefaultsPath} : {}),
         ...(staged.geminiSystemSettingsPath ? {GEMINI_CLI_SYSTEM_SETTINGS_PATH: staged.geminiSystemSettingsPath} : {}),
         ...(staged.geminiTrustedFoldersPath ? {GEMINI_CLI_TRUSTED_FOLDERS_PATH: staged.geminiTrustedFoldersPath} : {}),
         ...(staged.codexHomeDir ? {CODEX_HOME: staged.codexHomeDir} : {}),
-        ...(isolationDir ? {SANDBOX_MOUNTS: `${isolationDir}:${isolationDir}:rw`} : {}),
+        ...(sandboxMounts.length > 0 ? {SANDBOX_MOUNTS: sandboxMounts.join(',')} : {}),
         SANDBOX_ENV                    : sandboxEnv.join(',')
     });
 }
@@ -1712,12 +1907,14 @@ export async function verifyCodexMcpPreflight({
     armDir,
     nlPort    = null,
     cdpPort   = null,
+    dataRoot  = null,
+    workspace = null,
     env       = process.env,
     codexBin  = 'codex',
     timeoutMs = 15000
 }) {
     const expected            = expectedArmMcpServers(arm),
-          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort, cdpPort}),
+          expectedDescriptors = expectedArmMcpDescriptors(arm, {nlPort, cdpPort, dataRoot, workspace}),
           declaredServers     = ARM_DECLARATIONS[arm].mcpServers;
     let stdout = '';
 
@@ -1801,7 +1998,7 @@ export async function verifyCodexMcpPreflight({
         }
 
         let envOk = false;
-        const {portEnv} = declaredServers[serverName];
+        const {portEnv, dataRootEnv} = declaredServers[serverName];
         if (portEnv) {
             observedNlPort = observedEnv[portEnv] !== undefined ? String(observedEnv[portEnv]) : null;
             const envKeys = Object.keys(observedEnv);
@@ -1810,6 +2007,14 @@ export async function verifyCodexMcpPreflight({
                 (nlPort !== null && nlPort !== undefined
                     ? observedNlPort === String(nlPort)
                     : /^\d+$/.test(String(observedNlPort || '')));
+        } else if (dataRootEnv) {
+            const observedDataRoot = observedEnv[dataRootEnv] !== undefined ? String(observedEnv[dataRootEnv]) : null;
+            const envKeys          = Object.keys(observedEnv);
+            envOk = envKeys.length === 1 &&
+                envKeys[0] === dataRootEnv &&
+                (dataRoot !== null && dataRoot !== undefined
+                    ? observedDataRoot === String(dataRoot)
+                    : Boolean(observedDataRoot));
         } else {
             envOk = Object.keys(observedEnv).length === 0;
         }
@@ -2406,6 +2611,7 @@ async function scoreOperateRun({arm, stack, session, checker}) {
  */
 export async function runCleanRoomArm({
     arm,
+    task                     = null,
     harness                  = 'claude-code',
     model                    = undefined,
     cmd                      = null,
@@ -2437,11 +2643,13 @@ export async function runCleanRoomArm({
           outVerifyLogPath         = path.join(resolvedOutDir, `${arm}-verify-runs.jsonl`),
           outPostExitVerifyLogPath = path.join(resolvedOutDir, `${arm}-post-exit-verify.jsonl`);
 
-    const staged               = await stageArmWorkspace({arm, appPort, nlPort, cdpPort, installDeps, baseEnv, harness, stageAuth: false}),
-          {task, stack}        = ARM_DECLARATIONS[arm],
-          stagedTranscriptPath = path.join(staged.stageRoot, `${arm}-live-transcript.jsonl`),
-          prompt               = buildArmPrompt(arm),
-          childEnv             = buildCleanRoomChildEnv(staged, baseEnv);
+    const staged                              = await stageArmWorkspace({arm, task, appPort, nlPort, cdpPort, installDeps, baseEnv, harness, stageAuth: false}),
+          armDecl                             = ARM_DECLARATIONS[arm],
+          {stack, memoryMode, packageVersion} = armDecl,
+          resolvedTask                        = staged.task,
+          stagedTranscriptPath                = path.join(staged.stageRoot, `${arm}-live-transcript.jsonl`),
+          prompt                              = buildArmPrompt(arm, resolvedTask),
+          childEnv                            = buildCleanRoomChildEnv(staged, baseEnv);
 
     const {spawnBin, spawnArgs} = buildAgentSpawnSpec({
         arm,
@@ -2497,11 +2705,13 @@ export async function runCleanRoomArm({
         if (harness === 'codex') {
             await verifyCodexMcpPreflight({
                 arm,
-                armDir  : staged.armDir,
-                nlPort  : staged.nlPort,
-                cdpPort : staged.cdpPort,
-                env     : childEnv,
-                codexBin: spawnBin
+                armDir   : staged.armDir,
+                nlPort   : staged.nlPort,
+                cdpPort  : staged.cdpPort,
+                dataRoot : staged.memoryDataRoot,
+                workspace: staged.memoryWorkspace,
+                env      : childEnv,
+                codexBin : spawnBin
             });
         }
 
@@ -2510,7 +2720,7 @@ export async function runCleanRoomArm({
         }
 
         // an operate arm's app is served and open in a browser before its agent starts, and the runner scores that page once the agent is done
-        const checker = stack ? await loadChecker(task) : null;
+        const checker = stack ? await loadChecker(resolvedTask) : null;
         if (stack) {
             session = await openOperateSession({staged, stack, checker, env: sanitizeCleanRoomEnv(baseEnv)});
         }
@@ -2610,10 +2820,39 @@ export async function runCleanRoomArm({
             await fs.appendFile(stagedTranscriptPath, JSON.stringify(launchRecord) + '\n', 'utf8');
         }
 
-        // The runner is the verifier of an operate arm: its verdict goes where `--verify-arm` records go, so `pass` and `timeToGreenMs` derive as they do for a build arm
+        // The runner is the verifier of operate and Memory Core arms: its verdict goes where `--verify-arm` records go
+        let memoryCoreGrading = null;
         if (session && !isLaunchFailure) {
             await fs.ensureDir(path.dirname(staged.verifyLogPath));
             await fs.appendFile(staged.verifyLogPath, JSON.stringify(await scoreOperateRun({arm, stack, session, checker})) + '\n', 'utf8');
+        } else if (memoryMode && !isLaunchFailure) {
+            const liveTranscript = await fs.readFile(stagedTranscriptPath, 'utf8');
+            memoryCoreGrading    = await gradeMemoryCoreRun({
+                taskId        : resolvedTask,
+                arm,
+                memoryMode,
+                armDir        : staged.armDir,
+                transcriptText: liveTranscript,
+                dataRoot      : staged.memoryDataRoot,
+                corpusSha     : staged.corpusSha
+            });
+            await fs.ensureDir(path.dirname(staged.verifyLogPath));
+            await fs.appendFile(staged.verifyLogPath, JSON.stringify({
+                type            : 'benchmark_verification',
+                timestamp       : new Date().toISOString(),
+                arm,
+                task            : resolvedTask,
+                pass            : memoryCoreGrading.pass,
+                score           : memoryCoreGrading.score,
+                passed          : memoryCoreGrading.passed,
+                total           : memoryCoreGrading.total,
+                stages          : memoryCoreGrading.stages,
+                assertions      : memoryCoreGrading.assertions,
+                stage2Diagnostic: memoryCoreGrading.stage2Diagnostic,
+                corpusSha       : staged.corpusSha,
+                splitId         : staged.splitId,
+                durationMs      : memoryCoreGrading.durationMs
+            }) + '\n', 'utf8');
         }
 
         // Replace previous trial files in `resolvedOutDir` ONLY after admission and CLI spawn have succeeded
@@ -2637,6 +2876,18 @@ export async function runCleanRoomArm({
               });
 
         telemetry.exit = exit;
+
+        if (memoryMode) {
+            telemetry.memoryCore = {
+                taskId               : resolvedTask,
+                memoryMode,
+                packageVersion       : packageVersion ?? null,
+                corpusSha            : staged.corpusSha ?? null,
+                splitId              : staged.splitId ?? null,
+                unsupportedModalities: armDecl.unsupportedModalities ? [...armDecl.unsupportedModalities] : [],
+                grading              : memoryCoreGrading
+            };
+        }
 
         // an agent that did not leave cleanly has not completed the task, however its checks came out
         if (exitedUnsuccessfully) {
@@ -2663,8 +2914,8 @@ export async function runCleanRoomArm({
             } catch {}
         }
 
-        // no workspace app to check again after an operate arm: its page was scored the moment the agent stopped
-        const postExit = postExitVerify && !stack;
+        // no workspace app to check again after an operate or Memory Core arm: scored by the runner on exit
+        const postExit = postExitVerify && Boolean(armDecl.app);
 
         if (postExit && !telemetry.launchFailure) {
             let listening             = await isPortListening(staged.appPort),
@@ -2748,7 +2999,9 @@ export async function runCleanRoomArm({
         try {
             await execFileAsync('pkill', ['-TERM', '-f', staged.stageRoot]);
         } catch {}
-        await terminatePortListeners(staged.appPort);
+        if (staged.appPort) {
+            await terminatePortListeners(staged.appPort);
+        }
         if (staged.nlPort) {
             await terminatePortListeners(staged.nlPort);
         }
@@ -2770,7 +3023,10 @@ export async function runCleanRoomArm({
  * @returns {{generatedAt: String, task: String, arms: Array<Object>}}
  */
 export function buildComparisonReport(armResults = []) {
-    const tasks = [...new Set(armResults.map(entry => Object.hasOwn(ARM_DECLARATIONS, entry?.arm) ? ARM_DECLARATIONS[entry.arm].task : BUILD_TASK))];
+    const tasks = [...new Set(armResults.map(entry =>
+        entry?.memoryCore?.taskId ||
+        (Object.hasOwn(ARM_DECLARATIONS, entry?.arm) ? ARM_DECLARATIONS[entry.arm].task : BUILD_TASK)
+    ))];
 
     return {
         generatedAt: new Date().toISOString(),
@@ -2856,16 +3112,22 @@ async function main() {
           verifyArm  = getFlag('--verify-arm'),
           url        = getFlag('--url') || 'http://localhost:8080',
           outDir     = path.resolve(ROOT_DIR, getFlag('--out-dir') || 'agent-benchmarks/results'),
-          harnessOpt = getFlag('--harness'),
-          modelOpt   = getFlag('--model'),
-          taskOpt    = getFlag('--task') || BUILD_TASK,
-          taskArms   = ARMS.filter(arm => ARM_DECLARATIONS[arm].task === taskOpt);
+          harnessOpt      = getFlag('--harness'),
+          modelOpt        = getFlag('--model'),
+          explicitTaskOpt = getFlag('--task'),
+          taskOpt         = explicitTaskOpt || BUILD_TASK;
 
     if (!Object.hasOwn(TASK_DECLARATIONS, taskOpt)) {
         console.error(`--task takes one of ${Object.keys(TASK_DECLARATIONS).join(', ')}, got '${taskOpt}'`);
         process.exitCode = 1;
         return;
     }
+
+    const selectedTaskDecl = TASK_DECLARATIONS[taskOpt],
+          taskArms         = ARMS.filter(arm => {
+              const decl = ARM_DECLARATIONS[arm];
+              return decl.task === taskOpt || Boolean(selectedTaskDecl?.family && decl.taskFamily === selectedTaskDecl.family);
+          });
 
     if (verifyArm) {
         const verifyLogPath = getFlag('--verify-log')
@@ -2886,6 +3148,7 @@ async function main() {
         for (const arm of targetArms) {
             const staged   = await stageArmWorkspace({
                 arm,
+                task       : explicitTaskOpt || undefined,
                 appPort    : getFlag('--app-port') ? Number(getFlag('--app-port')) : undefined,
                 nlPort     : getFlag('--nl-port')  ? Number(getFlag('--nl-port'))  : undefined,
                 cdpPort    : getFlag('--cdp-port') ? Number(getFlag('--cdp-port')) : undefined,
@@ -2896,10 +3159,12 @@ async function main() {
             try {
                 const check = await verifyCodexMcpPreflight({
                     arm,
-                    armDir  : staged.armDir,
-                    nlPort  : staged.nlPort,
-                    cdpPort : staged.cdpPort,
-                    env     : childEnv,
+                    armDir   : staged.armDir,
+                    nlPort   : staged.nlPort,
+                    cdpPort  : staged.cdpPort,
+                    dataRoot : staged.memoryDataRoot,
+                    workspace: staged.memoryWorkspace,
+                    env      : childEnv,
                     codexBin
                 });
                 results.push({
@@ -2921,10 +3186,10 @@ async function main() {
 
     const runArms = args.includes('--run-all') ? taskArms : getAllFlags('--run-arm');
     if (runArms.length > 0) {
-        const explicitTask = getFlag('--task');
         for (const arm of runArms) {
-            const decl = getArmDeclaration(arm);
-            if (explicitTask && decl.task !== taskOpt) {
+            const decl        = getArmDeclaration(arm),
+                  matchesTask = decl.task === taskOpt || Boolean(selectedTaskDecl?.family && decl.taskFamily === selectedTaskDecl.family);
+            if (explicitTaskOpt && !matchesTask) {
                 console.error(`Arm '${arm}' belongs to task '${decl.task}', not '${taskOpt}'`);
                 process.exitCode = 1;
                 return;
@@ -2949,6 +3214,7 @@ async function main() {
                       startedAt   = new Date(),
                       {telemetry} = await runCleanRoomArm({
                           arm,
+                          task          : explicitTaskOpt || undefined,
                           harness       : resolvedHarness,
                           model         : modelOpt ?? undefined,
                           cmd           : getFlag('--cmd'),
@@ -2967,7 +3233,7 @@ async function main() {
                 if (runsOpt !== null) {
                     await fs.writeJson(path.join(runOutDir, 'manifest.json'), buildRunManifest({
                         telemetry,
-                        task          : ARM_DECLARATIONS[arm].task,
+                        task          : telemetry.memoryCore?.taskId ?? (explicitTaskOpt || ARM_DECLARATIONS[arm].task),
                         run,
                         runs,
                         requestedModel: modelOpt ?? null,
