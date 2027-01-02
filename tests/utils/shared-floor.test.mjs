@@ -19,6 +19,7 @@ import {
     collectFrameworkVersions,
     collectHostMetadata,
     findFrameworkVersionMismatches,
+    formatLoadAvg,
     formatReceiptMarkdown,
     frameActivityMetrics,
     isTruthyEnv,
@@ -866,16 +867,23 @@ describe('apps/suites/react/vite.config.mjs multi-entry discovery', () => {
             assert.deepEqual(discoverSuiteInputs(dir), {});
             assert.deepEqual(buildSuiteViteConfig({rootDir: dir}).build.rollupOptions, {});
 
-            // Populate two suite apps + one non-entry directory + one dot-directory
-            const canvasHtml = path.join(dir, 'apps', 'canvas-grid', 'index.html');
-            const streamHtml = path.join(dir, 'apps', 'live-stream', 'index.html');
+            // Populate two suite apps + one isolated-config app + one non-entry directory + one dot-directory
+            const canvasHtml   = path.join(dir, 'apps', 'canvas-grid', 'index.html');
+            const streamHtml   = path.join(dir, 'apps', 'live-stream', 'index.html');
+            const isolatedHtml = path.join(dir, 'apps', 'isolated-suite', 'index.html');
             await fs.mkdir(path.dirname(canvasHtml), {recursive: true});
             await fs.mkdir(path.dirname(streamHtml), {recursive: true});
+            await fs.mkdir(path.dirname(isolatedHtml), {recursive: true});
             await fs.mkdir(path.join(dir, 'apps', 'shared-lib'), {recursive: true});
             await fs.mkdir(path.join(dir, 'apps', '.hidden'), {recursive: true});
             await fs.writeFile(canvasHtml, '<!doctype html><title>Canvas</title>', 'utf8');
             await fs.writeFile(streamHtml, '<!doctype html><title>Stream</title>', 'utf8');
+            await fs.writeFile(isolatedHtml, '<!doctype html><title>Isolated</title>', 'utf8');
+            await fs.writeFile(path.join(path.dirname(isolatedHtml), 'vite.config.mjs'), 'export default {};\n', 'utf8');
             await fs.writeFile(path.join(dir, 'apps', '.hidden', 'index.html'), '<!doctype html>', 'utf8');
+
+            assert.equal(formatLoadAvg([1, 2.345, 3]), '1.00 / 2.35 / 3.00');
+            assert.equal(formatLoadAvg(null), '—');
 
             const discovered = discoverSuiteInputs(dir);
             assert.deepEqual(discovered, {

@@ -221,7 +221,10 @@ class BenchmarkBridge extends Base {
             storageState: me.storageState
         });
 
-        return me.getState();
+        return {
+            ...me.getState(),
+            durability: result.durability
+        };
     }
 
     /**
@@ -261,13 +264,14 @@ class BenchmarkBridge extends Base {
 
         return {
             ...me.getState(),
-            storageMs: persisted.storageMs
+            durability: persisted.durability,
+            storageMs : persisted.storageMs
         };
     }
 
     /**
      * @summary Applies and persists one incremental keyed edit via Data Worker IndexedDB, updates the grid store
-     * and status bar VDOM, and awaits VDOM delta completion so the Main Thread verifies screen visibility fairly.
+     * and status bar VDOM, and awaits VDOM delta completion.
      * @param {Object} data
      * @param {Object} data.edit
      * @returns {Promise<Object>}
@@ -308,7 +312,8 @@ class BenchmarkBridge extends Base {
 
         return {
             ...me.getState(),
-            storageMs: persisted.storageMs
+            durability: persisted.durability,
+            storageMs : persisted.storageMs
         };
     }
 

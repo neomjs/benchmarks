@@ -12,7 +12,7 @@
             callServiceWorker,
             probeDocumentAndCommonWorkers,
             registerLocalFirstServiceWorker,
-            runSequentialScreenVerifiedEdits
+            runSequentialPaintedEdits
         } from '../../localfirst-offline-client.mjs';
 
         const probeWorkerUrl = '../../localfirst-probe-worker.js';
@@ -45,7 +45,7 @@
             },
             async applySequentialEdits(edits) {
                 const bridge = await waitForBridge();
-                const timing = await runSequentialScreenVerifiedEdits({
+                const timing = await runSequentialPaintedEdits({
                     arm            : 'neo',
                     edits,
                     applySingleEdit: edit => bridge.applySingleEdit({edit})

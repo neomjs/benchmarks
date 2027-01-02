@@ -50,7 +50,12 @@ class GridContainer extends BaseGridContainer {
          * @member {Neo.data.Store} store=MainStore
          * @reactive
          */
-        store: MainStore
+        store: MainStore,
+        /**
+         * @member {Boolean} useInternalId=false
+         * @reactive
+         */
+        useInternalId: false
     }
 }
 

@@ -8,8 +8,16 @@ import {
 /**
  * @module apps/suites/shared/localFirst/idbHelpers
  * @summary Shared IndexedDB snapshot and keyed edit journal adapter used identically by Neo.mjs
- * inside `Neo.worker.Data` and by React on the browser main thread.
+ * inside `Neo.worker.Data` and by React on the browser main thread, requesting explicit strict
+ * transaction durability (`{durability: 'strict'}`) on all readwrite commits on both sides.
  */
+
+/**
+ * @summary Explicit IndexedDB `IDBTransactionOptions` applied identically to all readwrite transactions
+ * on both Neo.mjs and React so commits request OS-flushed durability rather than relaxed browser defaults.
+ * @type {Readonly<{durability: 'strict'}>}
+ */
+export const IDB_WRITE_OPTIONS = Object.freeze({durability: 'strict'});
 
 /**
  * @summary Wraps an `IDBRequest` in a Promise.
@@ -86,7 +94,7 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
     }
 
     /**
-     * @summary Seeds the deterministic dataset snapshot in a single readwrite IndexedDB batch transaction.
+     * @summary Seeds the deterministic dataset snapshot in a single strict-durability readwrite IndexedDB batch transaction.
      * @param {Number} [count=datasetSize]
      * @returns {Promise<Object>}
      */
@@ -94,7 +102,8 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
         const start      = performance.now();
         const db         = await openDatabase();
         const rows       = generateDataset(count);
-        const tx         = db.transaction(['rows', 'edits'], 'readwrite');
+        const tx         = db.transaction(['rows', 'edits'], 'readwrite', IDB_WRITE_OPTIONS);
+        const durability = tx.durability || IDB_WRITE_OPTIONS.durability;
         const rowsStore  = tx.objectStore('rows');
         const editsStore = tx.objectStore('edits');
 
@@ -108,6 +117,7 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
         await awaitTransaction(tx);
 
         return {
+            durability,
             editCount   : 0,
             lastEditId  : null,
             lastEditNote: '',
@@ -153,14 +163,15 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
     }
 
     /**
-     * @summary Persists a batch of keyed edits inside a single durable readwrite IndexedDB transaction.
+     * @summary Persists a batch of keyed edits inside a single strict-durability readwrite IndexedDB transaction.
      * @param {Object[]} edits
      * @returns {Promise<Object>}
      */
     async function applyKeyedEdits(edits) {
         const start        = performance.now();
         const db           = await openDatabase();
-        const tx           = db.transaction(['rows', 'edits'], 'readwrite');
+        const tx           = db.transaction(['rows', 'edits'], 'readwrite', IDB_WRITE_OPTIONS);
+        const durability   = tx.durability || IDB_WRITE_OPTIONS.durability;
         const rowsStore    = tx.objectStore('rows');
         const editsStore   = tx.objectStore('edits');
         const existingRows = await Promise.all(
@@ -192,6 +203,7 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
         await awaitTransaction(countTx);
 
         return {
+            durability,
             editCount,
             rows     : updatedRows,
             storageMs: Number((performance.now() - start).toFixed(2))
@@ -199,14 +211,15 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
     }
 
     /**
-     * @summary Persists a single incremental keyed edit inside a durable readwrite IndexedDB transaction.
+     * @summary Persists a single incremental keyed edit inside a strict-durability readwrite IndexedDB transaction.
      * @param {Object} edit
      * @returns {Promise<Object>}
      */
     async function applyKeyedEdit(edit) {
         const start      = performance.now();
         const db         = await openDatabase();
-        const tx         = db.transaction(['rows', 'edits'], 'readwrite');
+        const tx         = db.transaction(['rows', 'edits'], 'readwrite', IDB_WRITE_OPTIONS);
+        const durability = tx.durability || IDB_WRITE_OPTIONS.durability;
         const rowsStore  = tx.objectStore('rows');
         const editsStore = tx.objectStore('edits');
         const existing   = await promisifyRequest(rowsStore.get(edit.id));
@@ -228,6 +241,7 @@ export function createLocalFirstIdbAdapter({databaseName, databaseVersion = 1}) 
         await awaitTransaction(countTx);
 
         return {
+            durability,
             editCount,
             row      : updated,
             storageMs: Number((performance.now() - start).toFixed(2))

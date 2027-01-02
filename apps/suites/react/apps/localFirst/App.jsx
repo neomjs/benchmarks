@@ -1,5 +1,10 @@
-import {AllCommunityModule, ModuleRegistry} from 'ag-grid-community';
-import {AgGridReact}                        from 'ag-grid-react';
+import {
+    ClientSideRowModelApiModule,
+    ClientSideRowModelModule,
+    ModuleRegistry,
+    RowApiModule
+} from 'ag-grid-community';
+import {AgGridReact} from 'ag-grid-react';
 import {
     useCallback,
     useEffect,
@@ -11,17 +16,21 @@ import {
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-alpine.css';
 import './App.css';
-import {COLUMNS, GRID_LAYOUT, datasetSize}  from '../../../shared/localFirst/dataset.mjs';
-import {createLocalFirstIdbAdapter}         from '../../../shared/localFirst/idbHelpers.mjs';
+import {COLUMNS, GRID_LAYOUT, datasetSize} from '../../../shared/localFirst/dataset.mjs';
+import {createLocalFirstIdbAdapter}        from '../../../shared/localFirst/idbHelpers.mjs';
 import {
     callServiceWorker,
     probeDocumentAndCommonWorkers,
-    runSequentialScreenVerifiedEdits
+    runSequentialPaintedEdits
 } from '../../../shared/localFirst/offlineClient.mjs';
 
-ModuleRegistry.registerModules([AllCommunityModule]);
+ModuleRegistry.registerModules([
+    ClientSideRowModelModule,
+    ClientSideRowModelApiModule,
+    RowApiModule
+]);
 
-const probeWorkerUrl = '../../localfirst-probe-worker.js';
+const probeWorkerUrl = './localfirst-probe-worker.js';
 const idbAdapter     = createLocalFirstIdbAdapter({
     databaseName   : 'local-first-benchmark-react',
     databaseVersion: 1
@@ -32,15 +41,15 @@ const idbAdapter     = createLocalFirstIdbAdapter({
  */
 function publishRuntimeVersions() {
     window.__localFirstRuntime = {
-        'ag-grid-community': AllCommunityModule.version || null,
+        'ag-grid-community': ClientSideRowModelModule.version || null,
         react              : reactVersion
     };
 }
 
 /**
- * @summary React 19 + AG Grid Community + Main-Thread IndexedDB Local-First comparator app sharing identical
- * dataset, IndexedDB schema/transactions, 32px row / 36px header / 48px toolbar geometry, and screen-verified
- * sequential edit timing with Neo.mjs.
+ * @summary React 19 + modular AG Grid Community + Main-Thread IndexedDB Local-First comparator app sharing
+ * identical dataset, strict IndexedDB transactions, 32px row / 36px header / 48px toolbar geometry, and
+ * post-paint sequential edit timing with Neo.mjs.
  * @returns {JSX.Element}
  */
 function App() {
@@ -168,7 +177,10 @@ function App() {
                     storageState : 'hydrated'
                 });
 
-                return {...stateRef.current};
+                return {
+                    ...stateRef.current,
+                    durability: result.durability
+                };
             },
             async applyEdits(edits) {
                 const persisted = await idbAdapter.applyKeyedEdits(edits);
@@ -193,11 +205,12 @@ function App() {
 
                 return {
                     ...stateRef.current,
-                    storageMs: persisted.storageMs
+                    durability: persisted.durability,
+                    storageMs : persisted.storageMs
                 };
             },
             async applySequentialEdits(edits) {
-                const timing = await runSequentialScreenVerifiedEdits({
+                const timing = await runSequentialPaintedEdits({
                     arm: 'react',
                     edits,
                     applySingleEdit

@@ -36,11 +36,11 @@ export const COLUMNS = Object.freeze([
 
 export const datasetSize = 50000;
 
-export const categories = Object.freeze(['Compute', 'Storage', 'Network', 'Memory', 'Edge', 'Telemetry']);
+const categories = Object.freeze(['Compute', 'Storage', 'Network', 'Memory', 'Edge', 'Telemetry']);
 
-export const statuses = Object.freeze(['Active', 'Pending', 'Verified', 'Queued']);
+const statuses = Object.freeze(['Active', 'Pending', 'Verified', 'Queued']);
 
-export const codenames = Object.freeze(['Atlas', 'Helios', 'Kepler', 'Lyra', 'Orion', 'Polaris', 'Vega', 'Zephyr']);
+const codenames = Object.freeze(['Atlas', 'Helios', 'Kepler', 'Lyra', 'Orion', 'Polaris', 'Vega', 'Zephyr']);
 
 /**
  * @summary Generates a deterministic baseline row record for the given 1-based integer identifier.

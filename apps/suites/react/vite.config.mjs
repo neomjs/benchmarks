@@ -29,7 +29,12 @@ export function discoverSuiteInputs(rootDir = workspaceRoot) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
-        const indexPath = path.join(appsDir, entry.name, 'index.html');
+        const entryDir       = path.join(appsDir, entry.name);
+        const indexPath      = path.join(entryDir, 'index.html');
+        const isolatedConfig = path.join(entryDir, 'vite.config.mjs');
+        if (fs.existsSync(isolatedConfig) && fs.statSync(isolatedConfig).isFile()) {
+            continue;
+        }
         if (fs.existsSync(indexPath) && fs.statSync(indexPath).isFile()) {
             inputs[entry.name] = indexPath;
         }

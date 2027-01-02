@@ -231,7 +231,7 @@ function formatVersionMap(map) {
  * @param {Number[]|null|undefined} loadavg
  * @returns {String}
  */
-function formatLoadAvg(loadavg) {
+export function formatLoadAvg(loadavg) {
     if (!Array.isArray(loadavg) || loadavg.length === 0) {
         return '—';
     }
@@ -453,6 +453,7 @@ function normalizePublicationPolicy(publicationPolicy) {
  * @param {Object} [options.versions] Framework versions for both sides (defaults to `collectFrameworkVersions()`).
  * @param {Object|null} [options.observedVersions=null] Runtime-observed framework versions verified against `versions`.
  * @param {String[]} [options.notes=[]] Additional disclosure notes.
+ * @param {String|null} [options.openingNote=null] Optional single-sentence context appended to the opening summary paragraph in Markdown receipts.
  * @param {String} [options.generatedAt] ISO-8601 receipt timestamp.
  * @param {Object|null} [options.publicationPolicy=null] Optional suite-specific publication conditions (`minPairs`, `requireWarmup`, `maxLoad`) enforced independently of requested run settings while preserving stricter host limits.
  * @returns {Object}
@@ -468,6 +469,7 @@ export function buildReceipt({
     versions,
     observedVersions  = null,
     notes             = [],
+    openingNote       = null,
     generatedAt       = new Date().toISOString(),
     publicationPolicy = null
 } = {}) {
@@ -604,7 +606,8 @@ export function buildReceipt({
         floorFailures.push(mismatch);
     }
 
-    const publishable = floorFailures.length === 0;
+    const publishable          = floorFailures.length === 0;
+    const trimmedOpeningNote   = typeof openingNote === 'string' && openingNote.trim() ? openingNote.trim() : null;
 
     return {
         schema       : 1,
@@ -613,6 +616,7 @@ export function buildReceipt({
         publishable,
         floorFailures,
         ...(normalizedPolicy ? {publicationPolicy: {...normalizedPolicy}} : {}),
+        ...(trimmedOpeningNote ? {openingNote: trimmedOpeningNote} : {}),
         pairs,
         warmup       : Boolean(warmup),
         quietCheck   : quietCheck ? {...quietCheck, loadavg: Array.isArray(quietCheck.loadavg) ? [...quietCheck.loadavg] : quietCheck.loadavg} : null,
@@ -691,9 +695,12 @@ export function formatReceiptMarkdown(receipt) {
     const failureSummary      = floorFailures.length > 0
         ? ` **Failed floor rules:** ${floorFailures.join('; ')}.`
         : '';
+    const openingNoteSuffix   = typeof receipt.openingNote === 'string' && receipt.openingNote.trim()
+        ? ` ${receipt.openingNote.trim()}`
+        : '';
 
     lines.push(
-        `${pairClause}: ${winSummary}; ${lossSummary}${tieSummary}${inconclusiveSummary}.${failureSummary}`
+        `${pairClause}: ${winSummary}; ${lossSummary}${tieSummary}${inconclusiveSummary}.${failureSummary}${openingNoteSuffix}`
     );
     lines.push('');
 

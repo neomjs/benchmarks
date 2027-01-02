@@ -3,14 +3,17 @@ import path from 'node:path';
 import {
     assertQuietHost,
     buildReceipt,
-    DEFAULT_MAX_LOAD
+    DEFAULT_MAX_LOAD,
+    isTruthyEnv,
+    parsePositiveIntEnv,
+    parsePositiveNumberEnv
 } from '../utils/receipt-writer.mjs';
 
 /**
  * @module tests/suites/local-first-receipt
  * @summary Run-configuration parser, fixed publication policy, and receipt builder for the
- * Local-First Cold-Restart & Offline IndexedDB benchmark suite. Keeps exploratory environment overrides
- * usable while enforcing publication conditions independently of requested run settings.
+ * Local-First Cold-Restart & Offline IndexedDB benchmark suite. Reuses shared environment-parsing
+ * and publication-policy gating directly from `tests/utils/receipt-writer.mjs`.
  */
 
 /**
@@ -32,58 +35,12 @@ export const LOCAL_FIRST_PUBLICATION_POLICY = Object.freeze({
 });
 
 /**
- * @summary Parses a positive integer environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
+ * @summary Honest opening-paragraph context explaining the current full-50k cold-start bottleneck on both arms
+ * and naming viewport-first painting as the next optimization step for both comparators.
+ * @type {String}
  */
-function parsePositiveIntEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        throw new RangeError(`${name} must be a positive integer, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
- * @summary Parses a positive finite numeric environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
- */
-function parsePositiveNumberEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new RangeError(`${name} must be a positive finite number, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
- * @summary Parses a boolean truthy environment flag (`'1'`, `'true'`, `'yes'`).
- * @param {String|undefined} raw
- * @returns {Boolean}
- */
-function isTruthyEnv(raw) {
-    const normalized = raw?.trim().toLowerCase();
-    return normalized === '1' || normalized === 'true' || normalized === 'yes';
-}
-
-/**
- * @summary Formats a 1m/5m/15m load-average tuple for floor-failure messages.
- * @param {Number[]|null|undefined} loadavg
- * @returns {String}
- */
-function formatLoadAvg(loadavg) {
-    if (!Array.isArray(loadavg) || loadavg.length === 0) {
-        return '—';
-    }
-    return loadavg.map(value => (typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—')).join(' / ');
-}
+export const LOCAL_FIRST_COLD_START_OPENING_NOTE =
+    'Under the current full-dataset cold load, both apps wait until all 50,000 rows are read from IndexedDB before painting (where React wins cold start); painting the first ~40 viewport rows first is the next step for both sides.';
 
 /**
  * @summary Resolves paired run parameters from environment overrides using publication-compliant defaults.
@@ -134,10 +91,8 @@ export function checkLocalFirstQuietHost({
 }
 
 /**
- * @summary Builds a `local-first-idb` benchmark receipt via the shared `buildReceipt` writer while always
- * enforcing `LOCAL_FIRST_PUBLICATION_POLICY` independently of the requested run settings so both JSON and
- * Markdown receipts withhold publication on exploratory overrides (fewer than 5 pairs, disabled warm-up,
- * or 1-minute host load exceeding `Math.min(requestedMaxLoad, 4)`).
+ * @summary Builds a `local-first-idb` benchmark receipt by delegating directly to the shared `buildReceipt`
+ * writer with `publicationPolicy: LOCAL_FIRST_PUBLICATION_POLICY` and the opening cold-start disclosure note.
  * @param {Object} options
  * @param {Number} options.pairs
  * @param {Boolean} options.warmup
@@ -148,6 +103,7 @@ export function checkLocalFirstQuietHost({
  * @param {Object} [options.versions]
  * @param {Object|null} [options.observedVersions=null]
  * @param {String[]} [options.notes=[]]
+ * @param {String|null} [options.openingNote=LOCAL_FIRST_COLD_START_OPENING_NOTE]
  * @param {String} [options.generatedAt]
  * @returns {Object}
  */
@@ -161,10 +117,11 @@ export function buildLocalFirstReceipt({
     versions,
     observedVersions = null,
     notes            = [],
+    openingNote      = LOCAL_FIRST_COLD_START_OPENING_NOTE,
     generatedAt
 }) {
-    const baseReceipt = buildReceipt({
-        suite           : 'local-first-idb',
+    return buildReceipt({
+        suite            : 'local-first-idb',
         pairs,
         warmup,
         parity,
@@ -174,57 +131,8 @@ export function buildLocalFirstReceipt({
         versions,
         observedVersions,
         notes,
-        generatedAt
+        openingNote,
+        generatedAt,
+        publicationPolicy: LOCAL_FIRST_PUBLICATION_POLICY
     });
-
-    const policyFailures   = [];
-    const requestedMaxLoad = typeof quietCheck?.maxLoad === 'number' && Number.isFinite(quietCheck.maxLoad) && quietCheck.maxLoad > 0
-        ? quietCheck.maxLoad
-        : LOCAL_FIRST_PUBLICATION_POLICY.maxLoad;
-    const effectiveMaxLoad = Math.min(requestedMaxLoad, LOCAL_FIRST_PUBLICATION_POLICY.maxLoad);
-
-    if (pairs < LOCAL_FIRST_PUBLICATION_POLICY.minPairs) {
-        policyFailures.push(
-            `planned pairs (${pairs}) below publication minimum (${LOCAL_FIRST_PUBLICATION_POLICY.minPairs})`
-        );
-    }
-
-    if (LOCAL_FIRST_PUBLICATION_POLICY.requireWarmup && !warmup) {
-        policyFailures.push('warm-up disabled (publication requires warm-up enabled)');
-    }
-
-    const alreadyFlaggedPreRunBusy = baseReceipt.floorFailures.some(msg => msg.startsWith('host busy before run'));
-    if (!alreadyFlaggedPreRunBusy) {
-        const preLoad = Array.isArray(quietCheck?.loadavg) && typeof quietCheck.loadavg[0] === 'number' && Number.isFinite(quietCheck.loadavg[0])
-            ? quietCheck.loadavg
-            : (Array.isArray(host?.loadBefore) && typeof host.loadBefore[0] === 'number' && Number.isFinite(host.loadBefore[0])
-                ? host.loadBefore
-                : null);
-
-        if (preLoad && preLoad[0] > effectiveMaxLoad) {
-            policyFailures.push(
-                `host busy before run (loadavg=${formatLoadAvg(preLoad)} > publication maxLoad=${effectiveMaxLoad})`
-            );
-        }
-    }
-
-    const alreadyFlaggedPostRunBusy = baseReceipt.floorFailures.some(msg => msg.startsWith('host busy after run'));
-    if (!alreadyFlaggedPostRunBusy) {
-        if (Array.isArray(host?.loadAfter) && typeof host.loadAfter[0] === 'number' && Number.isFinite(host.loadAfter[0])) {
-            if (host.loadAfter[0] > effectiveMaxLoad) {
-                policyFailures.push(
-                    `host busy after run (loadAfter=${formatLoadAvg(host.loadAfter)} > publication maxLoad=${effectiveMaxLoad})`
-                );
-            }
-        }
-    }
-
-    const floorFailures = [...baseReceipt.floorFailures, ...policyFailures];
-
-    return {
-        ...baseReceipt,
-        publishable      : floorFailures.length === 0,
-        floorFailures,
-        publicationPolicy: {...LOCAL_FIRST_PUBLICATION_POLICY}
-    };
 }

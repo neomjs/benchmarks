@@ -1,11 +1,14 @@
 /**
  * @summary Paired alternating Local-First Cold-Restart & Offline IndexedDB benchmark comparing
- * Neo.mjs Data-Worker IndexedDB (`apps/suites/neo/apps/localfirst`) against React + AG Grid + Main-Thread IndexedDB
- * (`apps/suites/react/apps/localFirst`) on the shared benchmark floor (shared static server, alternating fresh
- * persistent Chromium profiles with isolated warm-up, genuine origin shutdown + TCP/HTTP unreachability check,
- * matched explicit precache Service Workers, untimed negative uncached probes across Document and all worker
- * globals, identical screen-verified sequential edit timing, live DOM parity, runtime framework version verification,
- * separate post-reconnect durable recovery control, and honest JSON + Markdown receipts under `test-results/`).
+ * Neo.mjs Data-Worker IndexedDB (`apps/suites/neo/apps/localfirst`) against React + modular AG Grid +
+ * Main-Thread IndexedDB (`apps/suites/react/apps/localFirst`) on the shared benchmark floor:
+ * shared static server, alternating fresh persistent Chromium profiles with isolated warm-up, genuine
+ * origin shutdown + TCP/HTTP unreachability verification, matched explicit precache Service Workers,
+ * explicit `{durability: 'strict'}` IndexedDB write transactions on both sides, unified post-paint timing
+ * via `installAfterPaintStampInBrowser()` (`stampAfterPaint`) for cold start, single edits, and the
+ * 25-edit sequence (25/25 painted states on both sides), row-exact DOM checks, untimed negative uncached
+ * probes across Document and all worker globals, live DOM parity, runtime framework version verification,
+ * separate post-reconnect recovery control, and honest JSON + Markdown receipts under `test-results/`.
  */
 import {chromium, expect, test} from '@playwright/test';
 import crypto                   from 'node:crypto';
@@ -28,6 +31,8 @@ import {
     LOCAL_FIRST_PROBE_WORKER_FILENAME,
     LOCAL_FIRST_SW_FILENAME
 } from '../../apps/suites/shared/localFirst/generatePrecache.mjs';
+import {IDB_WRITE_OPTIONS} from '../../apps/suites/shared/localFirst/idbHelpers.mjs';
+import {installAfterPaintStampInBrowser} from '../utils/browser-test-helpers.mjs';
 import {
     assertMatchingFrameworkVersions,
     collectFrameworkVersions,
@@ -51,7 +56,7 @@ const __dirname      = path.dirname(__filename);
 const repoRoot       = path.resolve(__dirname, '../..');
 const NEO_SUITE_ROOT = path.join(repoRoot, 'apps/suites/neo');
 const NEO_DIST_DIR   = path.join(NEO_SUITE_ROOT, 'dist/production');
-const REACT_DIST_DIR = path.join(repoRoot, 'apps/suites/react/dist');
+const REACT_DIST_DIR = path.join(repoRoot, 'apps/suites/react/dist/localFirst');
 const VIEWPORT       = GRID_LAYOUT.viewport;
 
 const round2 = value => (typeof value === 'number' && Number.isFinite(value)
@@ -73,11 +78,11 @@ const comparators = {
     react: {
         arm                : 'react',
         distDir            : REACT_DIST_DIR,
-        entryFile          : path.join(REACT_DIST_DIR, 'apps/localFirst/index.html'),
-        entryPath          : '/apps/localFirst/index.html',
+        entryFile          : path.join(REACT_DIST_DIR, 'index.html'),
+        entryPath          : '/index.html',
         expectedProbes     : ['document', 'serviceWorker', 'dedicatedWorker', 'sharedWorker'],
         gridScrollSelectors: ['.ag-body-vertical-scroll-viewport', '.ag-body-viewport'],
-        label              : 'React 19 + AG Grid (Main-Thread IndexedDB)',
+        label              : 'React 19 + Modular AG Grid (Main-Thread IndexedDB)',
         onlineControlPath  : `/${LOCAL_FIRST_ONLINE_CONTROL_FILENAME}`,
         serverRootDir      : REACT_DIST_DIR
     }
@@ -233,11 +238,11 @@ function installMainThreadMetricsInBrowser() {
         startPhase(name) {
             phases[name] = performance.now();
         },
-        snapshotFromNavigation() {
-            const now = performance.now();
+        snapshotFromNavigation(endTimeMs = performance.now()) {
+            const bound = typeof endTimeMs === 'number' && Number.isFinite(endTimeMs) ? endTimeMs : performance.now();
             return {
-                elapsedMs: Number(now.toFixed(2)),
-                ...summarize(0, now)
+                elapsedMs: Number(bound.toFixed(2)),
+                ...summarize(0, bound)
             };
         },
         snapshotPhase(name) {
@@ -366,14 +371,47 @@ async function verifyRuntimeTopologyAndVersions(page, arm, expectedVersions) {
 }
 
 /**
- * @summary Waits until the app finishes hydrating and renders the expected top edited row text in the grid DOM.
+ * @summary Waits via `MutationObserver` until the app finishes hydrating and renders each expected visible row's
+ * exact `notes` cell, then stamps post-paint completion via `window.stampAfterPaint(domValidEpochMs)`.
  * @param {import('@playwright/test').Page} page
  * @param {Object} expectations
- * @returns {Promise<void>}
+ * @param {'neo'|'react'} expectations.arm
+ * @param {Number} expectations.expectedEditCount
+ * @param {Number} expectations.expectedRowCount
+ * @param {ReadonlyArray<{id: Number, notes: String}>} expectations.expectedVisibleRows
+ * @returns {Promise<{domValidMs: Number, postPaintMs: Number, wasInFrame: Boolean}>}
  */
-async function waitForHydratedInteractiveFrame(page, {arm, expectedEditCount, expectedRowCount, expectedVisibleTexts}) {
-    await page.waitForFunction(
-        ({armName, editCount, rowCount, texts}) => {
+async function waitForHydratedPostPaintFrame(page, {arm, expectedEditCount, expectedRowCount, expectedVisibleRows}) {
+    return page.evaluate(({armName, editCount, rowCount, visibleRows}) => {
+        if (typeof window.stampAfterPaint !== 'function') {
+            throw new Error('Post-paint clock helper (window.stampAfterPaint) is not installed.');
+        }
+
+        const findNotesCell = (root, editId) => {
+            const expectedId = String(editId);
+
+            if (armName === 'react') {
+                return root.querySelector(`.ag-row[row-id="${expectedId}"] .ag-cell[col-id="notes"]`);
+            }
+
+            const directCell = root.querySelector(
+                `.neo-grid-row[data-record-id="${expectedId}"] .neo-grid-cell[data-field="notes"]`
+            );
+            if (directCell) {
+                return directCell;
+            }
+
+            for (const row of root.querySelectorAll('.neo-grid-row')) {
+                const idCell = row.querySelector('.neo-grid-cell[data-field="id"]');
+                if (idCell && (idCell.textContent || '').trim() === expectedId) {
+                    return row.querySelector('.neo-grid-cell[data-field="notes"]');
+                }
+            }
+
+            return null;
+        };
+
+        const isReady = () => {
             const root = document.querySelector(`[data-local-first-app="${armName}"]`);
             if (!root) return false;
             if (root.getAttribute('data-hydrated') !== 'true') return false;
@@ -381,19 +419,97 @@ async function waitForHydratedInteractiveFrame(page, {arm, expectedEditCount, ex
             if (Number(root.getAttribute('data-row-count')) !== rowCount) return false;
             if (Number(root.getAttribute('data-edit-count')) < editCount) return false;
 
-            const bodyText = document.body?.textContent || '';
-            return texts.every(text => bodyText.includes(text));
-        },
-        {
-            armName  : arm,
-            editCount: expectedEditCount,
-            rowCount : expectedRowCount,
-            texts    : expectedVisibleTexts
-        },
-        {polling: 'raf', timeout: 60000}
-    );
+            return visibleRows.every(({id, notes}) => {
+                const cell = findNotesCell(root, id);
+                return Boolean(cell && (cell.textContent || '').includes(notes));
+            });
+        };
 
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+        const stampNow = () => {
+            const domValidEpochMs = performance.timeOrigin + performance.now();
+            return window.stampAfterPaint(domValidEpochMs).then(stamp => ({
+                domValidMs : Number((stamp.domValidEpochMs - performance.timeOrigin).toFixed(2)),
+                postPaintMs: Number((stamp.paintEpochMs - performance.timeOrigin).toFixed(2)),
+                wasInFrame : stamp.wasInFrame
+            }));
+        };
+
+        if (isReady()) {
+            return stampNow();
+        }
+
+        return new Promise((resolve, reject) => {
+            let settled  = false;
+            let observer = null;
+
+            const cleanup = () => {
+                clearTimeout(timer);
+                observer?.disconnect();
+            };
+
+            const check = () => {
+                if (settled) return;
+                if (isReady()) {
+                    settled = true;
+                    const domValidEpochMs = performance.timeOrigin + performance.now();
+                    cleanup();
+                    window.stampAfterPaint(domValidEpochMs).then(stamp => resolve({
+                        domValidMs : Number((stamp.domValidEpochMs - performance.timeOrigin).toFixed(2)),
+                        postPaintMs: Number((stamp.paintEpochMs - performance.timeOrigin).toFixed(2)),
+                        wasInFrame : stamp.wasInFrame
+                    }), reject);
+                }
+            };
+
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error(`Timed out waiting for ${armName} hydrated post-paint frame`));
+            }, 60000);
+
+            observer = new MutationObserver(check);
+            observer.observe(document.documentElement, {
+                attributes   : true,
+                characterData: true,
+                childList    : true,
+                subtree      : true
+            });
+
+            check();
+        });
+    }, {
+        armName    : arm,
+        editCount  : expectedEditCount,
+        rowCount   : expectedRowCount,
+        visibleRows: expectedVisibleRows.map(edit => ({id: edit.id, notes: edit.notes}))
+    });
+}
+
+/**
+ * @summary Verifies that an exact row's `notes` cell matches `expectedNote` in the live DOM.
+ * @param {import('@playwright/test').Page} page
+ * @param {'neo'|'react'} arm
+ * @param {Number} rowId
+ * @param {String} expectedNote
+ * @returns {Promise<void>}
+ */
+async function waitForExactRowNoteInDom(page, arm, rowId, expectedNote) {
+    await page.waitForFunction(
+        ({armName, id, note}) => {
+            const root       = document.querySelector(`[data-local-first-app="${armName}"]`);
+            const expectedId = String(id);
+            if (!root) return false;
+
+            const cell = armName === 'react'
+                ? root.querySelector(`.ag-row[row-id="${expectedId}"] .ag-cell[col-id="notes"]`)
+                : root.querySelector(`.neo-grid-row[data-record-id="${expectedId}"] .neo-grid-cell[data-field="notes"]`);
+
+            return Boolean(cell && (cell.textContent || '').includes(note));
+        },
+        {armName: arm, id: rowId, note: expectedNote},
+        {timeout: 15000}
+    );
 }
 
 /**
@@ -507,6 +623,7 @@ async function runDiscardedWarmupCycle(comparator) {
             serviceWorkers   : 'allow',
             viewport         : VIEWPORT
         });
+        await context.addInitScript(installAfterPaintStampInBrowser);
 
         const seedPage = context.pages()[0] || await context.newPage();
         await seedPage.goto(entryUrl, {waitUntil: 'domcontentloaded', timeout: 30000});
@@ -520,11 +637,11 @@ async function runDiscardedWarmupCycle(comparator) {
 
         await seedPage.evaluate(count => window.__localFirstApi.seedDataset(count), datasetSize);
         await seedPage.evaluate(edits => window.__localFirstApi.applyEdits(edits), initialKeyedEdits);
-        await waitForHydratedInteractiveFrame(seedPage, {
-            arm                 : comparator.arm,
-            expectedEditCount   : initialKeyedEdits.length,
-            expectedRowCount    : datasetSize,
-            expectedVisibleTexts: initialKeyedEdits.slice(0, 3).map(edit => edit.notes)
+        await waitForHydratedPostPaintFrame(seedPage, {
+            arm                : comparator.arm,
+            expectedEditCount  : initialKeyedEdits.length,
+            expectedRowCount   : datasetSize,
+            expectedVisibleRows: initialKeyedEdits.slice(0, 3)
         });
 
         await context.close();
@@ -539,14 +656,15 @@ async function runDiscardedWarmupCycle(comparator) {
             viewport         : VIEWPORT
         });
         await context.setOffline(true);
+        await context.addInitScript(installAfterPaintStampInBrowser);
 
         const offlinePage = context.pages()[0] || await context.newPage();
         await offlinePage.goto(entryUrl, {waitUntil: 'domcontentloaded', timeout: 30000});
-        await waitForHydratedInteractiveFrame(offlinePage, {
-            arm                 : comparator.arm,
-            expectedEditCount   : initialKeyedEdits.length,
-            expectedRowCount    : datasetSize,
-            expectedVisibleTexts: initialKeyedEdits.slice(0, 3).map(edit => edit.notes)
+        await waitForHydratedPostPaintFrame(offlinePage, {
+            arm                : comparator.arm,
+            expectedEditCount  : initialKeyedEdits.length,
+            expectedRowCount   : datasetSize,
+            expectedVisibleRows: initialKeyedEdits.slice(0, 3)
         });
         await offlinePage.evaluate(edits => window.__localFirstApi.applySequentialEdits(edits), warmupOfflineEdits);
     } finally {
@@ -594,6 +712,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             serviceWorkers   : 'allow',
             viewport         : VIEWPORT
         });
+        await activeContext.addInitScript(installAfterPaintStampInBrowser);
         browserVersion = `Chromium Headless Shell ${activeContext.browser()?.version() ?? 'unknown'}`;
 
         const seedPage = activeContext.pages()[0] || await activeContext.newPage();
@@ -614,18 +733,20 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             datasetSize
         );
         expect(seedState.rowCount).toBe(datasetSize);
+        expect(seedState.durability).toBe(IDB_WRITE_OPTIONS.durability);
 
         const initialEditState = await seedPage.evaluate(
             edits => window.__localFirstApi.applyEdits(edits),
             initialKeyedEdits
         );
         expect(initialEditState.editCount).toBe(initialKeyedEdits.length);
+        expect(initialEditState.durability).toBe(IDB_WRITE_OPTIONS.durability);
 
-        await waitForHydratedInteractiveFrame(seedPage, {
+        await waitForHydratedPostPaintFrame(seedPage, {
             arm,
-            expectedEditCount   : initialKeyedEdits.length,
-            expectedRowCount    : datasetSize,
-            expectedVisibleTexts: initialKeyedEdits.slice(0, 3).map(edit => edit.notes)
+            expectedEditCount  : initialKeyedEdits.length,
+            expectedRowCount   : datasetSize,
+            expectedVisibleRows: initialKeyedEdits.slice(0, 3)
         });
 
         const seededIdbRows = await seedPage.evaluate(
@@ -644,7 +765,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
         const originCheck = await verifyOriginUnreachable(origin, comparator.onlineControlPath);
         expect(originCheck.unreachable, `Fixture origin ${origin} remained reachable after stop`).toBe(true);
 
-        // Phase 3: Relaunch persistent context offline with origin genuinely stopped (timed cold hydration)
+        // Phase 3: Relaunch persistent context offline with origin genuinely stopped (timed post-paint cold hydration)
         activeContext = await chromium.launchPersistentContext(userDataDir, {
             deviceScaleFactor: 1,
             headless         : true,
@@ -652,6 +773,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             viewport         : VIEWPORT
         });
         await activeContext.setOffline(true);
+        await activeContext.addInitScript(installAfterPaintStampInBrowser);
         await activeContext.addInitScript(installMainThreadMetricsInBrowser);
 
         const offlinePage = activeContext.pages()[0] || await activeContext.newPage();
@@ -660,23 +782,45 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
 
         await offlinePage.goto(entryUrl, {waitUntil: 'domcontentloaded', timeout: 30000});
 
-        await waitForHydratedInteractiveFrame(offlinePage, {
+        const coldPaint = await waitForHydratedPostPaintFrame(offlinePage, {
             arm,
-            expectedEditCount   : initialKeyedEdits.length,
-            expectedRowCount    : datasetSize,
-            expectedVisibleTexts: initialKeyedEdits.slice(0, 3).map(edit => edit.notes)
+            expectedEditCount  : initialKeyedEdits.length,
+            expectedRowCount   : datasetSize,
+            expectedVisibleRows: initialKeyedEdits.slice(0, 3)
         });
 
-        const hydrationMetrics = await offlinePage.evaluate(() => window.__localFirstMetrics.snapshotFromNavigation());
+        const hydrationMetrics = await offlinePage.evaluate(
+            endMs => window.__localFirstMetrics.snapshotFromNavigation(endMs),
+            coldPaint.postPaintMs
+        );
         const offlineState     = await offlinePage.evaluate(() => window.__localFirstApi.getState());
         const navigatorOnline  = await offlinePage.evaluate(() => navigator.onLine);
         const domParity        = await measureDomParity(offlinePage, arm);
+
+        // Verify live row-exact DOM key attribute parity on both Neo and React
+        const exactRow1Attr = await offlinePage.evaluate(armName => {
+            const root = document.querySelector(`[data-local-first-app="${armName}"]`);
+            if (armName === 'neo') {
+                const row = root?.querySelector('.neo-grid-row[data-record-id="1"]');
+                return {
+                    attribute: row?.getAttribute('data-record-id') ?? null,
+                    notesText: row?.querySelector('.neo-grid-cell[data-field="notes"]')?.textContent ?? null
+                };
+            }
+            const row = root?.querySelector('.ag-row[row-id="1"]');
+            return {
+                attribute: row?.getAttribute('row-id') ?? null,
+                notesText: row?.querySelector('.ag-cell[col-id="notes"]')?.textContent ?? null
+            };
+        }, arm);
 
         expect(pageErrors, `${arm} offline page errors`).toEqual([]);
         expect(navigatorOnline).toBe(false);
         expect(hydrationMetrics.longTasks.observerActive).toBe(true);
         expect(offlineState.rowCount).toBe(datasetSize);
         expect(offlineState.editCount).toBe(initialKeyedEdits.length);
+        expect(exactRow1Attr.attribute).toBe('1');
+        expect(exactRow1Attr.notesText).toContain(initialKeyedEdits[0].notes);
         expect(domParity.mountedDomRows).toBeGreaterThan(0);
         expect(domParity.mountedDomRows).toBeLessThan(250);
         expect(domParity.rowHeightPx).toBe(GRID_LAYOUT.rowHeight);
@@ -693,7 +837,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
         assertRowsMatchExpected(recoveredMemRows, expectedInitial, `${arm} cold offline store`);
         assertRowsMatchExpected(recoveredIdbRows, expectedInitial, `${arm} cold offline IDB`);
 
-        // Verify tail row (50,000) renders its durable edited note when scrolling the virtualized grid
+        // Verify tail row (50,000) renders its persisted edited note in its exact row when scrolling
         const tailExpectedNote = expectedInitial.get(50000).notes;
         await offlinePage.evaluate(selectors => {
             for (const selector of selectors) {
@@ -704,13 +848,9 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             }
         }, comparator.gridScrollSelectors);
 
-        await offlinePage.waitForFunction(
-            expectedText => (document.body?.textContent || '').includes(expectedText),
-            tailExpectedNote,
-            {timeout: 15000}
-        );
+        await waitForExactRowNoteInDom(offlinePage, arm, 50000, tailExpectedNote);
 
-        // Scroll back to top before measuring rapid sequential offline edits
+        // Scroll back to top before measuring sequential offline painted edits
         await offlinePage.evaluate(selectors => {
             for (const selector of selectors) {
                 const scroller = document.querySelector(selector);
@@ -720,32 +860,24 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             }
         }, comparator.gridScrollSelectors);
 
-        await offlinePage.waitForFunction(
-            expectedText => (document.body?.textContent || '').includes(expectedText),
-            expectedInitial.get(1).notes,
-            {timeout: 15000}
-        );
+        await waitForExactRowNoteInDom(offlinePage, arm, 1, expectedInitial.get(1).notes);
 
-        // Phase 4: Rapid sequential offline edits with identical screen-verified start/stop clock
-        await offlinePage.evaluate(() => new Promise(resolve => {
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-                window.__localFirstMetrics.startPhase('rapidEdits');
-                resolve();
-            }));
-        }));
+        // Phase 4: 25 sequential offline edits, each waiting for strict IDB commit + stampAfterPaint (25/25 painted states)
+        await offlinePage.evaluate(async () => {
+            await window.stampAfterPaint();
+            window.__localFirstMetrics.startPhase('rapidEdits');
+        });
 
         const rapidEditRun = await offlinePage.evaluate(
             edits => window.__localFirstApi.applySequentialEdits(edits),
             rapidOfflineEdits
         );
 
-        await offlinePage.evaluate(() => new Promise(resolve => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        }));
-
         const rapidMetrics = await offlinePage.evaluate(() => window.__localFirstMetrics.snapshotPhase('rapidEdits'));
         expect(rapidMetrics.longTasks.observerActive).toBe(true);
         expect(rapidEditRun.perEditMs.length).toBe(rapidOfflineEdits.length);
+        expect(rapidEditRun.paintedStates).toBe(rapidOfflineEdits.length);
+        expect(rapidEditRun.durability).toBe(IDB_WRITE_OPTIONS.durability);
 
         const postRapidMemRows = await offlinePage.evaluate(
             ids => window.__localFirstApi.getRowsByIds(ids, {fromIndexedDb: false}),
@@ -778,7 +910,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
         await activeContext.close();
         activeContext = null;
 
-        // Phase 6: Separate post-reconnect durable recovery control (restart origin on exact same port)
+        // Phase 6: Separate post-reconnect recovery control (restart origin on exact same port)
         activeServer = await createStaticServer({
             port   : serverPort,
             rootDir: comparator.serverRootDir
@@ -790,15 +922,16 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             serviceWorkers   : 'allow',
             viewport         : VIEWPORT
         });
+        await activeContext.addInitScript(installAfterPaintStampInBrowser);
 
         const reconnectPage = activeContext.pages()[0] || await activeContext.newPage();
         await reconnectPage.goto(entryUrl, {waitUntil: 'domcontentloaded', timeout: 30000});
 
-        await waitForHydratedInteractiveFrame(reconnectPage, {
+        await waitForHydratedPostPaintFrame(reconnectPage, {
             arm,
-            expectedEditCount   : combinedIds.length,
-            expectedRowCount    : datasetSize,
-            expectedVisibleTexts: rapidOfflineEdits.slice(0, 3).map(edit => edit.notes)
+            expectedEditCount  : combinedIds.length,
+            expectedRowCount   : datasetSize,
+            expectedVisibleRows: rapidOfflineEdits.slice(0, 3)
         });
 
         const reconnectMemRows = await reconnectPage.evaluate(
@@ -831,6 +964,7 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             browserVersion,
             datasetSize,
             domParity,
+            idbDurability   : IDB_WRITE_OPTIONS.durability,
             label           : comparator.label,
             observedVersions,
             topology,
@@ -846,30 +980,37 @@ async function executeFreshPersistentArm({arm, warmup, expectedVersions}) {
             },
             coldOfflineUsable: {
                 passed              : true,
-                timeToUsableMs      : hydrationMetrics.elapsedMs,
+                timeToUsableMs      : coldPaint.postPaintMs,
+                domValidMs          : coldPaint.domValidMs,
+                wasInFrame          : coldPaint.wasInFrame,
                 storageReadMs       : offlineState.lastStorageMs,
                 recoveredRowCount   : offlineState.rowCount,
                 verifiedEdits       : initialKeyedEdits.length,
                 expectedEdits       : initialKeyedEdits.length,
                 tailRowRenderedInDom: true,
+                exactRow1Attribute  : exactRow1Attr.attribute,
                 longTasks           : hydrationMetrics.longTasks,
                 raf                 : hydrationMetrics.raf
             },
             rapidOfflineEdits: {
-                editCount           : rapidOfflineEdits.length,
-                totalDurationMs     : rapidMetrics.elapsedMs,
-                screenVerifiedSumMs : rapidEditRun.totalMs,
-                medianEditMs        : round2(editStats.median),
-                avgEditMs           : round2(editStats.mean),
-                p95EditMs           : round2(editStats.p95),
-                maxEditMs           : round2(editStats.max),
-                visibleRowMedianMs  : round2(visibleEditStats.median),
-                visibleRowP95Ms     : round2(visibleEditStats.p95),
-                perEditMs           : rapidEditRun.perEditMs,
-                longTasks           : rapidMetrics.longTasks,
-                raf                 : rapidMetrics.raf
+                editCount         : rapidOfflineEdits.length,
+                paintedStates     : rapidEditRun.paintedStates,
+                inFrameCount      : rapidEditRun.inFrameCount,
+                durability        : rapidEditRun.durability,
+                totalDurationMs   : rapidMetrics.elapsedMs,
+                totalPaintedMs    : rapidEditRun.totalMs,
+                medianEditMs      : round2(editStats.median),
+                avgEditMs         : round2(editStats.mean),
+                p95EditMs         : round2(editStats.p95),
+                maxEditMs         : round2(editStats.max),
+                visibleRowMedianMs: round2(visibleEditStats.median),
+                visibleRowP95Ms   : round2(visibleEditStats.p95),
+                perEditMs         : rapidEditRun.perEditMs,
+                domValidPerEditMs : rapidEditRun.domValidPerEditMs,
+                longTasks         : rapidMetrics.longTasks,
+                raf               : rapidMetrics.raf
             },
-            postReconnectDurableRecovery: {
+            postReconnectRecovery: {
                 passed             : true,
                 recoveredRowCount  : datasetSize,
                 verifiedEditedRows : combinedIds.length,
@@ -897,6 +1038,7 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
             maxLoad      : runConfig.maxLoad,
             allowBusyHost: runConfig.allowBusyHost,
             outputDir    : runConfig.outputDir,
+            idbDurability: IDB_WRITE_OPTIONS.durability,
             viewport     : VIEWPORT,
             gridLayout   : GRID_LAYOUT,
             dataset      : {
@@ -970,11 +1112,11 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
             const rapid = armResult.rapidOfflineEdits;
             console.log(
                 `[LocalFirst pair ${step.pair}/${runConfig.pairs} #${step.position} ${step.arm}] ` +
-                `Cold TTU=${cold.timeToUsableMs}ms (IDB=${cold.storageReadMs}ms, LT=${cold.longTasks.count}/${cold.longTasks.totalBlockingMs}ms, rAF=${cold.raf.p50Ms}/${cold.raf.p95Ms}/${cold.raf.maxMs}ms) | ` +
-                `25 Screen-Verified Edits=${rapid.screenVerifiedSumMs}ms (med=${rapid.medianEditMs}ms, p95=${rapid.p95EditMs}ms, LT=${rapid.longTasks.count}, rAF=${rapid.raf.p50Ms}/${rapid.raf.p95Ms}/${rapid.raf.maxMs}ms) | ` +
-                `DOM=${armResult.domParity.rowHeightPx}px x ${armResult.domParity.visibleRows} rows | ` +
+                `Cold TTU(post-paint)=${cold.timeToUsableMs}ms (domValid=${cold.domValidMs}ms, IDB=${cold.storageReadMs}ms, LT=${cold.longTasks.count}/${cold.longTasks.totalBlockingMs}ms, rAF=${cold.raf.p50Ms}/${cold.raf.p95Ms}/${cold.raf.maxMs}ms) | ` +
+                `25 Painted Edits=${rapid.totalPaintedMs}ms (painted=${rapid.paintedStates}/${rapid.editCount}, med=${rapid.medianEditMs}ms, p95=${rapid.p95EditMs}ms, durability=${rapid.durability}, LT=${rapid.longTasks.count}, rAF=${rapid.raf.p50Ms}/${rapid.raf.p95Ms}/${rapid.raf.maxMs}ms) | ` +
+                `DOM=${armResult.domParity.rowHeightPx}px x ${armResult.domParity.visibleRows} rows (row1Attr=${cold.exactRow1Attribute}) | ` +
                 `Probes=${armResult.originIsolation.uncachedOfflineProbes.length}/${armResult.originIsolation.uncachedOfflineProbes.length} blocked | ` +
-                `Reconnect=${armResult.postReconnectDurableRecovery.verifiedEditedRows} edits OK`
+                `Reconnect=${armResult.postReconnectRecovery.verifiedEditedRows} edits OK`
             );
         }
 
@@ -982,7 +1124,7 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
 
         const metricSpecs = [
             {
-                label        : 'Cold offline Time-to-Usable (TTU)',
+                label        : 'Cold offline Time-to-Usable (post-paint)',
                 unit         : 'ms',
                 lowerIsBetter: true,
                 extract      : r => r.coldOfflineUsable.timeToUsableMs
@@ -1012,19 +1154,19 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
                 extract      : r => r.coldOfflineUsable.raf.maxMs
             },
             {
-                label        : '25 sequential offline edits total (screen-verified)',
+                label        : '25 sequential offline edits total (25 painted states, post-paint)',
                 unit         : 'ms',
                 lowerIsBetter: true,
-                extract      : r => r.rapidOfflineEdits.screenVerifiedSumMs
+                extract      : r => r.rapidOfflineEdits.totalPaintedMs
             },
             {
-                label        : 'Per-edit offline latency median (screen-verified)',
+                label        : 'Per-edit offline latency median (post-paint)',
                 unit         : 'ms',
                 lowerIsBetter: true,
                 extract      : r => r.rapidOfflineEdits.medianEditMs
             },
             {
-                label        : 'Per-edit offline latency p95 (screen-verified)',
+                label        : 'Per-edit offline latency p95 (post-paint)',
                 unit         : 'ms',
                 lowerIsBetter: true,
                 extract      : r => r.rapidOfflineEdits.p95EditMs
@@ -1088,10 +1230,12 @@ test.describe('Local-First Cold-Restart & Offline IndexedDB Benchmark (Shared Fl
             versions,
             observedVersions,
             notes           : [
-                `Dataset: ${datasetSize.toLocaleString('en-US')} deterministic rows, ${initialKeyedEdits.length} online pre-restart keyed edits + ${rapidOfflineEdits.length} sequential offline keyed edits (38 distinct edited rows verified across both live store and IndexedDB) across ${runConfig.pairs} alternating fresh persistent-profile pairs (warmup=${runConfig.warmup}).`,
+                `Dataset & strict IndexedDB commits: ${datasetSize.toLocaleString('en-US')} deterministic rows, ${initialKeyedEdits.length} online pre-restart keyed edits + ${rapidOfflineEdits.length} sequential offline keyed edits (38 distinct edited rows verified across both live store and IndexedDB) across ${runConfig.pairs} alternating fresh persistent-profile pairs (warmup=${runConfig.warmup}). Every IndexedDB readwrite transaction on both Neo and React uses explicit {durability: '${IDB_WRITE_OPTIONS.durability}'}.`,
+                `Post-paint end-of-clock parity (installAfterPaintStampInBrowser / stampAfterPaint): cold start, every single edit, and the end of the 25-edit sequence stop strictly after browser paint via a MessageChannel task queued right after the committed frame paints (avoiding a +1 frame penalty when DOM mutations flush inside rAF). Every edit in the 25-edit sequence awaits stampAfterPaint before dispatching the next edit so both Neo and React paint all 25/25 distinct states.`,
+                `Row-exact DOM checks: visible rows 1..10 are checked strictly on their exact target row cell (Neo .neo-grid-row[data-record-id="<id>"] .neo-grid-cell[data-field="notes"] vs React .ag-row[row-id="<id>"] .ag-cell[col-id="notes"]) with zero fallback to other rows.`,
+                `Dedicated React Local-First bundle: built via apps/suites/react/apps/localFirst/vite.config.mjs into apps/suites/react/dist/localFirst registering only ClientSideRowModelModule, ClientSideRowModelApiModule, and RowApiModule (no shared AllCommunityModule bundle).`,
                 `Origin-stopped offline isolation: fixture HTTP server stopped completely and independently verified TCP/HTTP unreachable from Node before every offline browser relaunch; untimed negative uncached probes failed 6/6 on Neo (Document, ServiceWorker, DedicatedWorker, SharedWorker, Neo.worker.App, Neo.worker.Data) and 4/4 on React (Document, ServiceWorker, DedicatedWorker, SharedWorker).`,
-                `Separate post-reconnect durable recovery control: fixture origin restarted on the identical port after every offline phase; all 50,000 rows and 38 distinct edited rows recovered intact with HTTP 200 online control status, reported independently from coldOfflineUsable.`,
-                `End-of-clock parity for sequential edits: both Neo and React share runSequentialScreenVerifiedEdits, arming a Main-Thread MutationObserver before dispatch and stopping each edit's clock only after durable IndexedDB commit and live DOM text verification (visible grid cell for rows 1..10 plus visible status bar for all 25 rows), followed by a final requestAnimationFrame paint after the 25-edit burst.`,
+                `Separate post-reconnect recovery control: fixture origin restarted on the identical port after every offline phase; all 50,000 rows and 38 distinct edited rows recovered intact with HTTP 200 online control status, reported independently from coldOfflineUsable.`,
                 `Viewport & DOM parity (${VIEWPORT.width}x${VIEWPORT.height}): Neo rowHeight=${neoParity.rowHeightPx}px, headerHeight=${neoParity.headerHeightPx}px, visibleRows=${neoParity.visibleRows}; React rowHeight=${reactParity.rowHeightPx}px, headerHeight=${reactParity.headerHeightPx}px, visibleRows=${reactParity.visibleRows}.`
             ]
         });

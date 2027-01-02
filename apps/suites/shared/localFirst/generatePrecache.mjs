@@ -124,13 +124,13 @@ function resolveDistAssetRel(fromRel, specifier) {
 }
 
 /**
- * @summary Computes the transitive closure of production assets referenced by a Vite multi-entry HTML page so
- * precaching `apps/localFirst/index.html` captures every required chunk and stylesheet without pulling unrelated suites.
+ * @summary Computes the transitive closure of production assets referenced by a built HTML page so
+ * precaching `index.html` captures every required chunk and stylesheet.
  * @param {String} distDir
  * @param {String} entryRel
  * @returns {String[]} Sorted POSIX relative paths inside `distDir`.
  */
-export function collectViteEntryAssetClosure(distDir, entryRel) {
+function collectViteEntryAssetClosure(distDir, entryRel) {
     const entryPath = path.join(distDir, entryRel);
     if (!fs.existsSync(entryPath)) {
         throw new Error(`Missing Vite entry HTML at ${entryPath}.`);
@@ -280,15 +280,15 @@ export function generateNeoLocalFirstPrecache({
 }
 
 /**
- * @summary Generates the explicit production precache shell for the shared-floor React Local-First app.
+ * @summary Generates the explicit production precache shell for the isolated React Local-First app bundle.
  * @param {Object} [options]
  * @param {String} [options.reactDistDir]
  * @returns {Object}
  */
 export function generateReactLocalFirstPrecache({
-    reactDistDir = path.join(suitesRoot, 'react', 'dist')
+    reactDistDir = path.join(suitesRoot, 'react', 'dist', 'localFirst')
 } = {}) {
-    const entryRel  = 'apps/localFirst/index.html';
+    const entryRel  = 'index.html';
     const entryFile = path.join(reactDistDir, entryRel);
     if (!fs.existsSync(entryFile)) {
         throw new Error(`Missing React Local-First production build at ${entryFile}. Run "npm run build:suites:react" first.`);
@@ -300,9 +300,7 @@ export function generateReactLocalFirstPrecache({
     const relAssets   = [...new Set([LOCAL_FIRST_PROBE_WORKER_FILENAME, ...entryAssets])].sort();
     const entryPath   = `/${entryRel}`;
     const aliases     = {
-        '/'                : entryPath,
-        '/apps/localFirst' : entryPath,
-        '/apps/localFirst/': entryPath
+        '/': entryPath
     };
 
     const manifest = writePrecacheOutputs({
@@ -325,7 +323,7 @@ export function generateReactLocalFirstPrecache({
  * @param {String} [options.reactDistDir]
  * @returns {{neo: Object, react: Object}}
  */
-export function generateAllLocalFirstPrecaches(options = {}) {
+function generateAllLocalFirstPrecaches(options = {}) {
     return {
         neo  : generateNeoLocalFirstPrecache(options),
         react: generateReactLocalFirstPrecache(options)

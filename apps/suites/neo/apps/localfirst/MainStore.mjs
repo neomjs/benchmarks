@@ -47,13 +47,13 @@ class MainStore extends Store {
     /**
      * @summary Applies an incremental keyed edit to a single record so the virtualized grid updates surgically.
      * @param {Object} edit
-     * @returns {Object|null} Plain snapshot of the updated row.
+     * @returns {void}
      */
     applyRowEdit(edit) {
         let record = this.get(edit.id);
 
         if (!record) {
-            return null;
+            return;
         }
 
         record.set({
@@ -62,18 +62,6 @@ class MainStore extends Store {
             revision: edit.revision,
             status  : edit.status
         });
-
-        return {
-            category: record.category,
-            id      : record.id,
-            notes   : record.notes,
-            price   : record.price,
-            quantity: record.quantity,
-            revision: record.revision,
-            sku     : record.sku,
-            status  : record.status,
-            title   : record.title
-        };
     }
 
     /**
