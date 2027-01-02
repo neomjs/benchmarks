@@ -25,9 +25,32 @@ export function resolveNeoPort(value) {
 }
 
 export const neoPort = resolveNeoPort(process.env.NEO_BENCHMARK_PORT);
+export const reactPreviewPort = process.env.REACT_PREVIEW_PORT ? resolveNeoPort(process.env.REACT_PREVIEW_PORT) : 4173;
 const neoOrigin = `http://localhost:${neoPort}`;
+const reactPreviewOrigin = `http://localhost:${reactPreviewPort}`;
 const devBaseURL = isReact ? 'http://localhost:5174' : neoOrigin;
-const prodBaseURL = isReact ? 'http://localhost:4173' : `${neoOrigin}/dist/production/`;
+const prodBaseURL = isReact ? reactPreviewOrigin : `${neoOrigin}/dist/production/`;
+
+const isBigDataHeap = process.env.NEO_BIG_DATA_HEAP === '1';
+const heapOutDir = process.env.NEO_HEAP_OUT || 'reports/big-data-heap';
+const jsonOutputFile = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE
+  || (isBigDataHeap ? `${heapOutDir}/playwright-results.json` : 'test-results.json');
+const playwrightOutputDir = process.env.PLAYWRIGHT_OUTPUT_DIR
+  || (isBigDataHeap ? 'test-results/big-data-heap' : undefined);
+
+const testIgnore = [
+  /(?:^|[\\/])tests[\\/]suites[\\/]/,
+  /\.test\.mjs$/
+];
+if (process.env.NEO_TRACE !== '1') {
+  testIgnore.push(/neo-big-data-trace\.spec\.mjs/);
+}
+if (process.env.NEO_FIRST_READABLE !== '1') {
+  testIgnore.push(/narrow-screen-first-readable-row\.spec\.mjs/);
+}
+if (!isBigDataHeap) {
+  testIgnore.push(/big-data-heap\.spec\.mjs/);
+}
 
 /**
  * @see https://playwright.dev/docs/test-configuration
@@ -36,13 +59,9 @@ export default defineConfig({
   testDir: './tests',
   /* Standalone suite specs under tests/suites/** manage their own build/server lifecycle;
    * Node unit tests (*.test.mjs) run via `node --test`, not Playwright;
-   * opt-in diagnostics stay inactive in default benchmark runs: NEO_TRACE=1 for hop trace, NEO_FIRST_READABLE=1 for narrow-screen startup. */
-  testIgnore: [
-    /(?:^|[\\/])tests[\\/]suites[\\/]/,
-    /\.test\.mjs$/,
-    ...(process.env.NEO_TRACE === '1' ? [] : [/neo-big-data-trace\.spec\.mjs/]),
-    ...(process.env.NEO_FIRST_READABLE === '1' ? [] : [/narrow-screen-first-readable-row\.spec\.mjs/])
-  ],
+   * opt-in diagnostics (hop trace, narrow-screen startup, big-data heap) stay inactive unless enabled via env. */
+  testIgnore,
+  ...(playwrightOutputDir ? { outputDir: playwrightOutputDir } : {}),
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
@@ -54,7 +73,7 @@ export default defineConfig({
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
   reporter: [
     ['list'],
-    ['json', { outputFile: 'test-results.json' }],
+    ['json', { outputFile: jsonOutputFile }],
     ['./custom-reporter.js']
   ],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
@@ -158,6 +177,25 @@ export default defineConfig({
     const framework = process.env.FRAMEWORK;
     const app       = process.env.APP;
 
+    if (framework === 'none') {
+      return undefined;
+    }
+
+    if (framework === 'big-data-paired') {
+      return [
+        {
+          command: `npm --prefix apps/bigData/neo run server-start:headless -- --port ${neoPort}`,
+          url: `${neoOrigin}/dist/production/apps/bigdata/index.html`,
+          reuseExistingServer: !process.env.CI,
+        },
+        {
+          command: `npm --prefix apps/bigData/react run preview -- --port ${reactPreviewPort} --strictPort`,
+          url: `${reactPreviewOrigin}/`,
+          reuseExistingServer: !process.env.CI,
+        }
+      ];
+    }
+
     const servers = {
       'angular': {
         command: 'npm --prefix apps/interactive-benchmark-angular run start',
@@ -177,7 +215,7 @@ export default defineConfig({
         },
         {
           command: 'npm --prefix apps/bigData/react run build && npm --prefix apps/bigData/react run preview',
-          url: 'http://localhost:4173',
+          url: reactPreviewOrigin,
           reuseExistingServer: !process.env.CI,
         }
       ] : {

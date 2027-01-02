@@ -23,4 +23,5 @@ resources/data/deck/EditorConfig.json
 /test-results.json
 /test-results-data/
 /benchmark-system-info.json
+/reports/big-data-heap/
 apps/**/resources/engine-provenance.json

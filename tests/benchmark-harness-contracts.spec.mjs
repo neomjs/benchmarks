@@ -559,7 +559,7 @@ test.describe('Hop trace contracts (#27)', () => {
 
     test('opt-in diagnostic specs are collected only through their dedicated commands', async () => {
         test.skip(
-            process.env.NEO_TRACE === '1' || process.env.NEO_FIRST_READABLE === '1',
+            process.env.NEO_TRACE === '1' || process.env.NEO_FIRST_READABLE === '1' || process.env.NEO_BIG_DATA_HEAP === '1',
             'Opt-in diagnostic flags are active: config collects the opted-in spec by design'
         );
 
@@ -569,6 +569,7 @@ test.describe('Hop trace contracts (#27)', () => {
 
         // `npx playwright test` and `npm run test:all` leave opt-in diagnostics inactive and every other spec collected
         expect(specs.filter(ignored).sort()).toEqual([
+            'big-data-heap.spec.mjs',
             'narrow-screen-first-readable-row.spec.mjs',
             'neo-big-data-trace.spec.mjs'
         ]);
@@ -576,6 +577,8 @@ test.describe('Hop trace contracts (#27)', () => {
         expect(scripts['benchmark:trace:neo-scroll']).toContain('tests/neo-big-data-trace.spec.mjs');
         expect(scripts['benchmark:first-readable:narrow']).toContain('run-first-readable-narrow.mjs');
         expect(scripts['test:first-readable-helpers']).toContain('scripts/test-first-readable-row-helpers.mjs');
+        expect(scripts['test:big-data-heap']).toContain('scripts/run-big-data-heap.mjs');
+        expect(scripts['test:big-data-heap-contracts']).toContain('tests/big-data-heap-contracts.spec.mjs');
         expect(ignored('tests/utils/shared-floor.test.mjs')).toBe(true);
 
         // Default scroll benchmarks collect no screenshots or screencast capture
