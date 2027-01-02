@@ -247,3 +247,55 @@ npm run benchmark:generate-report:react-big-data
 ```
 
 The generated reports will be saved as markdown files in the project's root directory (e.g., `BENCHMARK_RESULTS_NEO.md`, `COMBINED_BENCHMARK_REPORT.md`).
+
+## 5. Concurrent OffscreenCanvas + 100k Grid Contention Benchmark
+
+This benchmark runs on the shared Epic `#44` benchmark floor (`tests/utils/static-server.mjs`, `tests/utils/stats.mjs`, `tests/utils/receipt-writer.mjs`, `apps/suites/neo/`, and `apps/suites/react/`). It compares **Neo.mjs OffscreenCanvas Worker + 100k Grid** (`apps/suites/neo/apps/canvasGrid`, `neo.mjs@14.3.0`, `useCanvasWorker: true`, `Neo.app.SharedCanvas` transferring `OffscreenCanvas` to the dedicated Canvas Worker beside `Neo.grid.Container`) against **React main-thread Canvas + AG Grid** (`apps/suites/react/apps/canvasGrid`, React `19.1.1` + AG Grid Community `36.2.0` + Vite `7.1.2` production build running an identical main-thread Canvas2D `requestAnimationFrame` scene beside a 100,000-row AG Grid with `animateRows={false}`, memoized callbacks/columns, and batched state). Both comparators import the exact same deterministic 100,000-row dataset generator, 17-column schema, `32px` row height, `36px` header height, `560×560` animated scene renderer (`16,000` particles + `6` multi-series waveforms + phase sweep indicator), and rendering-thread telemetry collector from `apps/suites/shared/canvasGrid/`.
+
+> **Scope note:** The React comparator specifically measures **React main-thread Canvas + AG Grid** (an idiomatic single-main-thread React + AG Grid application). It does not claim React applications cannot manually transfer an `OffscreenCanvas` to a custom worker.
+
+### Install and Build Both Production Comparators
+
+```bash
+npm --prefix apps/suites/neo ci
+npm --prefix apps/suites/react ci
+npm run build:canvas-grid
+```
+
+Or build each shared suite workspace independently:
+
+```bash
+npm run build:suites:neo
+npm run build:suites:react
+```
+
+### Run the Paired Contention Suite, Contracts, and Negative Controls
+
+Fast contract verification (no browser required):
+
+```bash
+npm run test:shared-floor
+npm run test:canvas-grid:contracts
+```
+
+Publishable paired contention benchmark (5 alternating pairs, fresh Chromium browser per arm, discarded warm-up pass per arm, quiet-host guard refusing 1-minute load average `> 4`):
+
+```bash
+npm run test:canvas-grid
+```
+
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the canvas comparison's publication conditions (at least 5 complete pairs, warm-up enabled, and 1-minute host load average `<= 4` as well as within any stricter `CANVAS_GRID_MAX_LOAD`) are not met:
+
+```bash
+CANVAS_GRID_PAIRS=1 CANVAS_GRID_ALLOW_BUSY_HOST=1 npm run test:canvas-grid
+```
+
+`tests/suites/canvas-grid.spec.mjs` serves both production bundles via `tests/utils/static-server.mjs` (`coopCoep: true` on Neo) under `tests/suites/playwright.config.mjs` (`--project=chromium-prod --workers=1 --retries=0`) and enforces:
+
+- **Alternating fresh browsers & warm-up:** executes `buildAlternatingOrder(pairs, {warmup: true})` (default 5 pairs: Neo→React, React→Neo, …), launching a fresh Chromium browser process (`1280×720`, `deviceScaleFactor: 1`) per scheduled arm step with one discarded warm-up pass.
+- **Measured DOM parity & pinned framework provenance:** reads live DOM `rowHeightPx` and `visibleRows` on both sides independently, verifies live runtime versions (`neo.mjs`, `react`, `ag-grid-community`) against locked workspace versions via `assertMatchingFrameworkVersions`, and gates `publishable` through `buildReceipt`.
+- **Screenshot-disabled timed contention window:** captures zero screenshots during the measured rapid vertical scrolling and deterministic 100k filtering contention workload. Meters rendering-thread `rAF` callbacks, actual deterministic draw submissions, phase advances, frame-interval p50/p95/max ms, W3C `PerformanceObserver` Long Tasks (`> 50 ms`), main-thread dropped frames (`> 33.3 ms`), and render-gated Grid scroll/filter Time to Valid State (TVS) with deterministic visible-row content verification.
+- **Untimed composited visibility verification:** runs bounded composited viewport crop-hash checks (9 crops spaced 65 ms apart, `animations: 'disabled'`, SHA-256 prefix) strictly before and after the timed window (`distinctVisibleHashes > 1`).
+- **Negative-control falsifiers:** verifies that both an opaque DOM cover over the canvas and a frozen draw state (`setFrozen({frozen: true})`) produce `distinctVisibleHashes === 1` and fail the visibility/motion gate even while worker `rAF` continues ticking at ~60 Hz.
+- **Honest paired receipts:** written via `writeReceipt` to `test-results-data/canvas-grid/canvas-grid-receipt.json` and `test-results-data/canvas-grid/canvas-grid-receipt.md` (gitignored; override directory with `CANVAS_GRID_OUTPUT_DIR`), reporting both Neo wins and Neo losses side by side in the opening summary and primary table alongside full machine, browser, commit, framework version, parity, and host-load provenance.
+

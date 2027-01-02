@@ -43,7 +43,7 @@ import {
 
 /**
  * @module tests/utils/shared-floor.test
- * @summary Node native unit tests for the Epic #44 shared benchmark floor utilities,
+ * @summary Node native unit tests for the shared benchmark floor utilities,
  * Playwright `testIgnore` isolation, and multi-entry React Vite config discovery.
  */
 
@@ -320,7 +320,7 @@ describe('tests/utils/stats.mjs', () => {
         assert.equal(zeroReactNonZeroNeo.winner, 'react');
         assert.equal(zeroReactNonZeroNeo.ratio, null);
 
-        // RA-1 falsifier: 4 crashed Neo runs + 1 valid run against 5 valid React runs MUST NOT declare a winner
+        // Falsifier: 4 crashed Neo runs + 1 valid run against 5 valid React runs MUST NOT declare a winner
         const crashedNeo = pairedComparisonSummary([
             {neo: 10, react: 20},
             {neo: null, react: 21},
@@ -348,7 +348,7 @@ describe('tests/utils/stats.mjs', () => {
         assert.equal(shortRun.failedPairs.length, 2);
         assert.equal(shortRun.winner, null);
 
-        // RA-1 falsifier: median ahead (10.01 vs 10.02) while most pairs say React is ahead -> no win
+        // Falsifier: median ahead (10.01 vs 10.02) while most pairs say React is ahead -> no win
         const medianDisagrees = pairedComparisonSummary([
             {neo: 8, react: 41},
             {neo: 9, react: 40},
@@ -442,7 +442,7 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.equal(host.nodeVersion, process.version);
         assert.match(host.commit, /^[0-9a-f]{40}$/);
 
-        // RA-3: Both workspaces have committed lockfiles with exact pinned versions
+        // Both workspaces have committed lockfiles with exact pinned versions
         const versions = collectFrameworkVersions();
         assert.equal(versions.neo['neo.mjs'], '14.3.0');
         assert.equal(versions.react.react, '19.1.1');
@@ -453,7 +453,7 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.ok(['package-lock', 'node_modules'].includes(versions.sources.neo));
         assert.ok(['package-lock', 'node_modules'].includes(versions.sources.react));
 
-        // RA-3: Mismatched observed Engine or React version is refused
+        // Mismatched observed Engine or React version is refused
         assert.doesNotThrow(() => assertMatchingFrameworkVersions(versions, {
             neo  : {'neo.mjs': '14.3.0'},
             react: {react: '19.1.1', 'ag-grid-community': '36.2.0'}
@@ -552,7 +552,7 @@ describe('tests/utils/receipt-writer.mjs', () => {
             assert.doesNotMatch(writtenMd, /NON-PUBLISHABLE/);
         });
 
-        // RA-2 falsifier: caller passes parityMatched: true with 10 vs 30 visible rows, load 1 before & 40 after, and incomplete pairs
+        // Falsifier: caller passes parityMatched: true with 10 vs 30 visible rows, load 1 before & 40 after, and incomplete pairs
         const badNightMetric = pairedComparisonSummary([
             {neo: 10, react: 20},
             {neo: null, react: 21},
@@ -589,7 +589,7 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.match(badFirstProse, /incomplete pairs on "Scroll latency" \(1\/5 complete\)/);
         assert.match(badNightMd, /Incomplete \(1\/5\)/);
 
-        // RA-2 falsifier: unequal row heights (32px vs 40px) fail publishability even with equal visible rows
+        // Falsifier: unequal row heights (32px vs 40px) fail publishability even with equal visible rows
         const rowHeightMismatchReceipt = buildReceipt({
             suite     : 'canvas-grid',
             pairs     : 5,
@@ -603,7 +603,7 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.equal(rowHeightMismatchReceipt.parity.parityMatched, false);
         assert.ok(rowHeightMismatchReceipt.floorFailures.some(f => /row height mismatch \(Neo=32px vs React=40px\)/.test(f)));
 
-        // RA-3 falsifier: observed framework version drift fails publishability and is named in first paragraph
+        // Falsifier: observed framework version drift fails publishability and is named in first paragraph
         const driftedVersionReceipt = buildReceipt({
             suite           : 'canvas-grid',
             pairs           : 5,
@@ -631,6 +631,70 @@ describe('tests/utils/receipt-writer.mjs', () => {
         const busyMd = formatReceiptMarkdown(busyReceipt);
         assert.match(busyMd, /NON-PUBLISHABLE/);
         assert.match(busyMd, /7\.50 \/ 6\.20 \/ 5\.10/);
+    });
+
+    it('keeps buildReceipt reusable across suites without hardcoding canvas-grid policy, and enforces optional publicationPolicy', () => {
+        const versions = collectFrameworkVersions();
+        const threePairMetric = [
+            pairedComparisonSummary([
+                {neo: 10, react: 20},
+                {neo: 11, react: 21},
+                {neo: 12, react: 22}
+            ], {
+                plannedPairs : 3,
+                lowerIsBetter: true,
+                unit         : 'ms',
+                label        : 'Throughput'
+            })
+        ];
+        const parity = {rowHeightPx: 32, neoVisibleRows: 24, reactVisibleRows: 24};
+        const hostAtLoad5 = collectHostMetadata({
+            browser   : 'Chromium Headless Shell 145.0.0.0',
+            loadBefore: [5.0, 4.5, 4.0],
+            loadAfter : [5.0, 4.5, 4.0],
+            cwd       : repoRoot
+        });
+
+        // Without publicationPolicy, another suite may publish 3 pairs, warmup=false, and custom maxLoad=6
+        const customSuiteReceipt = buildReceipt({
+            suite     : 'custom-suite',
+            pairs     : 3,
+            warmup    : false,
+            parity,
+            metrics   : threePairMetric,
+            host      : hostAtLoad5,
+            quietCheck: assertQuietHost({maxLoad: 6, loadavg: [5.0, 4.5, 4.0]}),
+            versions
+        });
+        assert.equal(customSuiteReceipt.publishable, true);
+        assert.deepEqual(customSuiteReceipt.floorFailures, []);
+        assert.equal(customSuiteReceipt.publicationPolicy, undefined);
+
+        // With an explicit publicationPolicy, buildReceipt enforces its floor independently of requested run settings
+        const policyBlockedReceipt = buildReceipt({
+            suite            : 'custom-suite',
+            pairs            : 3,
+            warmup           : false,
+            parity,
+            metrics          : threePairMetric,
+            host             : hostAtLoad5,
+            quietCheck       : assertQuietHost({maxLoad: 6, loadavg: [5.0, 4.5, 4.0]}),
+            versions,
+            publicationPolicy: {minPairs: 5, requireWarmup: true, maxLoad: 4}
+        });
+        assert.equal(policyBlockedReceipt.publishable, false);
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /pairs=3 < minPairs=5/.test(f)));
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /warm-up disabled/i.test(f)));
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /publication maxLoad=4 \(requested maxLoad=6\)/.test(f)));
+        const policyBlockedMd = formatReceiptMarkdown(policyBlockedReceipt);
+        assert.match(policyBlockedMd, /NON-PUBLISHABLE/);
+        assert.match(policyBlockedMd, /- \*\*Publication policy:\*\* minPairs=5, requireWarmup=true, maxLoad=4/);
+
+        // Invalid publicationPolicy values throw clear errors
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: []}), TypeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {minPairs: 0}}), RangeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {requireWarmup: 'yes'}}), TypeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {maxLoad: 0}}), RangeError);
     });
 });
 
@@ -662,10 +726,14 @@ describe('playwright.config.mjs testIgnore isolation', () => {
 
 describe('apps/suites/react/vite.config.mjs multi-entry discovery', () => {
     it('handles empty apps/ safely and dynamically discovers temporary apps/<suite>/index.html entries', async () => {
-        // Real repo workspace (0 suites right now) loads cleanly
+        // Real repo workspace loads cleanly and reflects every discovered suite entry
+        const currentInputs = discoverSuiteInputs();
         const currentConfig = buildSuiteViteConfig();
-        assert.deepEqual(discoverSuiteInputs(), {});
-        assert.deepEqual(currentConfig.build.rollupOptions, {});
+        if (Object.keys(currentInputs).length > 0) {
+            assert.deepEqual(currentConfig.build.rollupOptions, {input: currentInputs});
+        } else {
+            assert.deepEqual(currentConfig.build.rollupOptions, {});
+        }
 
         await withTempDir(async dir => {
             // Empty apps/ directory

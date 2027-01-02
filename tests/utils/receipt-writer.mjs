@@ -351,10 +351,49 @@ function isPinnedVersion(version) {
 }
 
 /**
+ * @summary Validates and normalizes an optional suite-specific publication policy passed to `buildReceipt`.
+ * @param {Object|null|undefined} publicationPolicy
+ * @returns {{minPairs?: Number, requireWarmup?: Boolean, maxLoad?: Number}|null}
+ */
+function normalizePublicationPolicy(publicationPolicy) {
+    if (publicationPolicy === null || publicationPolicy === undefined) {
+        return null;
+    }
+    if (typeof publicationPolicy !== 'object' || Array.isArray(publicationPolicy)) {
+        throw new TypeError('publicationPolicy must be a plain object when provided.');
+    }
+
+    const normalized = {};
+
+    if (publicationPolicy.minPairs !== undefined) {
+        if (!Number.isSafeInteger(publicationPolicy.minPairs) || publicationPolicy.minPairs < 1) {
+            throw new RangeError(`publicationPolicy.minPairs must be a positive integer, got ${publicationPolicy.minPairs}.`);
+        }
+        normalized.minPairs = publicationPolicy.minPairs;
+    }
+
+    if (publicationPolicy.requireWarmup !== undefined) {
+        if (typeof publicationPolicy.requireWarmup !== 'boolean') {
+            throw new TypeError(`publicationPolicy.requireWarmup must be a boolean, got ${typeof publicationPolicy.requireWarmup}.`);
+        }
+        normalized.requireWarmup = publicationPolicy.requireWarmup;
+    }
+
+    if (publicationPolicy.maxLoad !== undefined) {
+        if (typeof publicationPolicy.maxLoad !== 'number' || !Number.isFinite(publicationPolicy.maxLoad) || publicationPolicy.maxLoad <= 0) {
+            throw new RangeError(`publicationPolicy.maxLoad must be a positive finite number, got ${publicationPolicy.maxLoad}.`);
+        }
+        normalized.maxLoad = publicationPolicy.maxLoad;
+    }
+
+    return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+/**
  * @summary Assembles a schema-consistent benchmark receipt object, computing row/viewport parity directly
  * from both sides' counts, recording both sides' framework versions, and gating `publishable` on the whole
  * measurement floor (quiet host before and after, exact row height & visible-row parity, all planned pairs
- * complete, and pinned matching framework versions).
+ * complete, pinned matching framework versions, and any optional suite-specific `publicationPolicy`).
  * @param {Object} options
  * @param {String} options.suite Suite identifier (e.g. `'canvas-grid'`, `'live-stream'`).
  * @param {Number} [options.pairs=5] Number of alternating pairs planned.
@@ -367,20 +406,22 @@ function isPinnedVersion(version) {
  * @param {Object|null} [options.observedVersions=null] Runtime-observed framework versions verified against `versions`.
  * @param {String[]} [options.notes=[]] Additional disclosure notes.
  * @param {String} [options.generatedAt] ISO-8601 receipt timestamp.
+ * @param {Object|null} [options.publicationPolicy=null] Optional suite-specific publication conditions (`minPairs`, `requireWarmup`, `maxLoad`) enforced independently of requested run settings while preserving stricter host limits.
  * @returns {Object}
  */
 export function buildReceipt({
     suite,
-    pairs            = 5,
-    warmup           = true,
-    parity           = null,
-    metrics          = [],
-    host             = null,
-    quietCheck       = null,
+    pairs             = 5,
+    warmup            = true,
+    parity            = null,
+    metrics           = [],
+    host              = null,
+    quietCheck        = null,
     versions,
-    observedVersions = null,
-    notes            = [],
-    generatedAt      = new Date().toISOString()
+    observedVersions  = null,
+    notes             = [],
+    generatedAt       = new Date().toISOString(),
+    publicationPolicy = null
 } = {}) {
     if (typeof suite !== 'string' || !suite.trim()) {
         throw new TypeError('buildReceipt requires a non-empty suite name.');
@@ -392,9 +433,19 @@ export function buildReceipt({
         throw new TypeError('metrics must be an array of pairedComparisonSummary objects.');
     }
 
+    const normalizedPolicy = normalizePublicationPolicy(publicationPolicy);
     const computedParity   = parity !== null && parity !== undefined ? evaluateParity(parity) : null;
     const resolvedVersions = versions === undefined ? collectFrameworkVersions() : versions;
-    const maxLoad          = quietCheck?.maxLoad ?? DEFAULT_MAX_LOAD;
+    const requestedMaxLoad = typeof quietCheck?.maxLoad === 'number' && Number.isFinite(quietCheck.maxLoad) && quietCheck.maxLoad > 0
+        ? quietCheck.maxLoad
+        : DEFAULT_MAX_LOAD;
+    const policyMaxLoad    = normalizedPolicy?.maxLoad;
+    const effectiveMaxLoad = policyMaxLoad !== undefined
+        ? Math.min(requestedMaxLoad, policyMaxLoad)
+        : requestedMaxLoad;
+    const loadLimitLabel   = policyMaxLoad !== undefined && policyMaxLoad < requestedMaxLoad
+        ? `publication maxLoad=${effectiveMaxLoad} (requested maxLoad=${requestedMaxLoad})`
+        : `maxLoad=${effectiveMaxLoad}`;
     const floorFailures    = [];
 
     // 1. Quiet host BEFORE the run
@@ -403,19 +454,35 @@ export function buildReceipt({
         floorFailures.push('pre-run quiet-host check missing');
     } else if (!quietCheck.publishable || quietCheck.contaminated) {
         preRunBusyFlagged = true;
-        floorFailures.push(`host busy before run (loadavg=${formatLoadAvg(quietCheck.loadavg)} > maxLoad=${maxLoad})`);
+        floorFailures.push(`host busy before run (loadavg=${formatLoadAvg(quietCheck.loadavg)} > ${loadLimitLabel})`);
+    } else if (
+        Array.isArray(quietCheck.loadavg)
+        && typeof quietCheck.loadavg[0] === 'number'
+        && Number.isFinite(quietCheck.loadavg[0])
+        && quietCheck.loadavg[0] > effectiveMaxLoad
+    ) {
+        preRunBusyFlagged = true;
+        floorFailures.push(`host busy before run (loadavg=${formatLoadAvg(quietCheck.loadavg)} > ${loadLimitLabel})`);
     }
     if (!preRunBusyFlagged && Array.isArray(host?.loadBefore) && typeof host.loadBefore[0] === 'number' && Number.isFinite(host.loadBefore[0])) {
-        if (host.loadBefore[0] > maxLoad) {
-            floorFailures.push(`host busy before run (loadBefore=${formatLoadAvg(host.loadBefore)} > maxLoad=${maxLoad})`);
+        if (host.loadBefore[0] > effectiveMaxLoad) {
+            floorFailures.push(`host busy before run (loadBefore=${formatLoadAvg(host.loadBefore)} > ${loadLimitLabel})`);
         }
     }
 
     // 2. Quiet host AFTER the run
     if (!Array.isArray(host?.loadAfter) || typeof host.loadAfter[0] !== 'number' || !Number.isFinite(host.loadAfter[0])) {
         floorFailures.push('post-run host load (loadAfter) missing');
-    } else if (host.loadAfter[0] > maxLoad) {
-        floorFailures.push(`host busy after run (loadAfter=${formatLoadAvg(host.loadAfter)} > maxLoad=${maxLoad})`);
+    } else if (host.loadAfter[0] > effectiveMaxLoad) {
+        floorFailures.push(`host busy after run (loadAfter=${formatLoadAvg(host.loadAfter)} > ${loadLimitLabel})`);
+    }
+
+    // 2b. Optional suite-specific publication policy (pair floor & warm-up requirement)
+    if (normalizedPolicy?.minPairs !== undefined && pairs < normalizedPolicy.minPairs) {
+        floorFailures.push(`insufficient pairs for publication (pairs=${pairs} < minPairs=${normalizedPolicy.minPairs})`);
+    }
+    if (normalizedPolicy?.requireWarmup === true && !warmup) {
+        floorFailures.push('warm-up disabled (warmup=false; publication requires warm-up)');
     }
 
     // 3. Viewport / row parity computed from both sides' counts
@@ -497,6 +564,7 @@ export function buildReceipt({
         generatedAt,
         publishable,
         floorFailures,
+        ...(normalizedPolicy ? {publicationPolicy: {...normalizedPolicy}} : {}),
         pairs,
         warmup       : Boolean(warmup),
         quietCheck   : quietCheck ? {...quietCheck, loadavg: Array.isArray(quietCheck.loadavg) ? [...quietCheck.loadavg] : quietCheck.loadavg} : null,
@@ -643,6 +711,21 @@ export function formatReceiptMarkdown(receipt) {
     lines.push('## Environment & Provenance');
     lines.push('');
     lines.push(`- **Publishable:** ${receipt.publishable ? 'yes' : `no (${floorFailures.join('; ') || 'floor check failed'})`}`);
+    if (receipt.publicationPolicy && typeof receipt.publicationPolicy === 'object') {
+        const policyParts = [];
+        if (receipt.publicationPolicy.minPairs !== undefined) {
+            policyParts.push(`minPairs=${receipt.publicationPolicy.minPairs}`);
+        }
+        if (receipt.publicationPolicy.requireWarmup !== undefined) {
+            policyParts.push(`requireWarmup=${receipt.publicationPolicy.requireWarmup}`);
+        }
+        if (receipt.publicationPolicy.maxLoad !== undefined) {
+            policyParts.push(`maxLoad=${receipt.publicationPolicy.maxLoad}`);
+        }
+        if (policyParts.length > 0) {
+            lines.push(`- **Publication policy:** ${policyParts.join(', ')}`);
+        }
+    }
     lines.push(`- **Generated at:** ${receipt.generatedAt}`);
     lines.push(`- **Commit:** ${receipt.host?.commit ?? 'unknown'}`);
     lines.push(`- **Browser:** ${receipt.host?.browser ?? 'unknown'}`);
