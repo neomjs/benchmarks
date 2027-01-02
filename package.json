@@ -15,6 +15,7 @@
         "test:react-scrolling"                       : "FRAMEWORK=react npx playwright test tests/react-scrolling.spec.mjs",
         "test:harness-contracts"                     : "node -e \"import('./scripts/run-benchmarks.mjs').then(m => m.ensurePortsFree())\" && CI=true FRAMEWORK=neo APP=bigData npx playwright test tests/benchmark-harness-contracts.spec.mjs --project=chromium-prod",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
+        "test:agent-results-explorer"                : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-results-explorer.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
         "agent-benchmark:summary"                    : "node scripts/generate-agent-benchmark-summary.mjs agent-benchmarks/results --json agent-benchmarks/results/summary.json",
@@ -36,6 +37,7 @@
         "benchmark:generate-report:react-big-data"   : "node ./scripts/generate-big-data-report.mjs --framework=react",
         "benchmark:generate-report:combined"         : "node ./scripts/generate-combined-report.mjs",
         "benchmark:generate-report:big-data-combined": "node ./scripts/generate-combined-big-data-report.mjs",
+        "build:agent-results-explorer"               : "npm --prefix apps/agent-results-explorer run build-all -- -l no -p no",
         "build:benchmark-app"                        : "npm --prefix apps/interactive-benchmark-neo run build-all",
         "setup"                                      : "node scripts/setup.mjs"
     },

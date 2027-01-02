@@ -1,0 +1,92 @@
+.explorer-detail-panel {
+    background-color: var(--neo-color-background-surface-raised);
+    border          : var(--neo-border-width-thin) solid var(--neo-color-border-strong);
+    border-radius   : var(--neo-radius-medium);
+    height          : 270px;
+    min-height      : 210px;
+    overflow        : hidden;
+
+    .explorer-detail-header {
+        background-color: var(--neo-color-background-surface);
+        border-bottom   : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+        gap             : var(--neo-space-3);
+        padding         : var(--neo-space-2) var(--neo-space-3);
+    }
+
+    .explorer-detail-title {
+        color      : var(--neo-color-text-strong);
+        font-size  : var(--neo-font-size-small);
+        font-weight: var(--neo-font-weight-semibold);
+    }
+
+    .explorer-detail-summary {
+        background-color: var(--neo-color-background-surface);
+        border-bottom   : var(--neo-border-width-thin) solid var(--neo-color-border-subtle);
+        color           : var(--neo-color-text-muted);
+        font-family     : var(--neo-font-family-mono);
+        font-size       : var(--neo-font-size-caption);
+        overflow-x      : auto;
+        padding         : var(--neo-space-2) var(--neo-space-3);
+        white-space     : nowrap;
+    }
+
+    .explorer-run-details-grid {
+        min-height: 120px;
+
+        .explorer-metric-cell {
+            font-family         : var(--neo-font-family-mono);
+            font-size           : var(--neo-font-size-caption);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .explorer-metric-na {
+            color      : var(--neo-color-text-subtle);
+            font-family: var(--neo-font-family-mono);
+            font-size  : var(--neo-font-size-caption);
+        }
+
+        .explorer-rate-all-pass {
+            color      : var(--neo-color-text-success);
+            font-weight: var(--neo-font-weight-semibold);
+        }
+
+        .explorer-rate-all-fail {
+            color      : var(--neo-color-text-danger);
+            font-weight: var(--neo-font-weight-semibold);
+        }
+
+        .explorer-exit-clean {
+            color      : var(--neo-color-text-success);
+            font-family: var(--neo-font-family-mono);
+            font-size  : var(--neo-font-size-caption);
+        }
+
+        .explorer-exit-abnormal {
+            color      : var(--neo-color-text-danger);
+            font-family: var(--neo-font-family-mono);
+            font-size  : var(--neo-font-size-caption);
+            font-weight: var(--neo-font-weight-semibold);
+        }
+
+        .explorer-pill-comparable {
+            color      : var(--neo-color-text-success);
+            font-size  : var(--neo-font-size-caption);
+            font-weight: var(--neo-font-weight-medium);
+        }
+
+        .explorer-pill-non-comparable {
+            background-color: var(--neo-color-background-warning-subtle);
+            color           : var(--neo-color-text-warning);
+            font-size       : var(--neo-font-size-caption);
+            font-weight     : var(--neo-font-weight-semibold);
+        }
+    }
+
+    .explorer-is-hidden {
+        display: none;
+    }
+
+    .explorer-detail-fallback {
+        padding: var(--neo-space-4);
+    }
+}

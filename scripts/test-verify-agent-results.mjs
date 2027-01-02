@@ -422,6 +422,58 @@ describe('verifyAgentResults', () => {
             assert.equal(result.ok, true, `live buildRunManifest round-trip failed: ${result.errors.join('; ')}`);
             assert.equal(result.manifests, 3);
             assert.equal(result.summaryChecked, true);
+
+            const summary = await fs.readJson(path.join(dir, 'summary.json')),
+                  armCRow = summary.rows.find(row => row.arm === 'arm-c-neo-kb-neural-link' && row.model === 'claude-opus-5-5');
+
+            assert.ok(armCRow, 'expected arm-c summary row');
+            assert.deepEqual(armCRow.timeToGreenMs, {median: 45000, min: 45000, max: 45000, n: 1});
+            assert.equal(armCRow.runDetails.length, 1);
+            assert.equal(armCRow.runDetails[0].harnessVersion, '2.1.119');
+            assert.equal(armCRow.runDetails[0].verificationFailures, 0);
+            assert.deepEqual(armCRow.runDetails[0].exit, {code: 0, signal: null, timedOut: false});
+        });
+    });
+
+    it('validates optional verificationFailures and preserves deterministic runDetails in summary.json', async () => {
+        await withTempDir(async dir => {
+            await fs.outputJson(
+                path.join(dir, 'arm-c/run-1/manifest.json'),
+                createValidManifest({run: 1, runs: 2, verificationFailures: 2, timeToGreenMs: 80000}),
+                {spaces: 2}
+            );
+            await fs.outputJson(
+                path.join(dir, 'arm-c/run-2/manifest.json'),
+                createValidManifest({
+                    run                 : 2,
+                    runs                : 2,
+                    pass                : false,
+                    runOutcome          : 'task_failed',
+                    exit                : {code: 1, signal: null, timedOut: false},
+                    timeToGreenMs       : null,
+                    verificationFailures: 3
+                }),
+                {spaces: 2}
+            );
+            const summary = await writeGeneratedSummary(dir);
+
+            assert.equal((await verifyAgentResults({dir})).ok, true);
+            assert.equal(summary.rows.length, 1);
+            assert.deepEqual(summary.rows[0].timeToGreenMs, {median: 80000, min: 80000, max: 80000, n: 1});
+            assert.deepEqual(
+                summary.rows[0].runDetails.map(detail => [detail.run, detail.pass, detail.verificationFailures]),
+                [[1, true, 2], [2, false, 3]]
+            );
+
+            await fs.outputJson(
+                path.join(dir, 'arm-c/run-2/manifest.json'),
+                createValidManifest({run: 2, runs: 2, verificationFailures: -1}),
+                {spaces: 2}
+            );
+            await writeGeneratedSummary(dir);
+            const invalid = await verifyAgentResults({dir});
+            assert.equal(invalid.ok, false);
+            assert.ok(invalid.errors.some(err => /verificationFailures/.test(err)));
         });
     });
 });

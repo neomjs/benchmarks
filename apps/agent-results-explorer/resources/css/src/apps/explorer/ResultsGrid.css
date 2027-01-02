@@ -1,0 +1,59 @@
+.explorer-results-grid.neo-grid-container {
+    border       : var(--neo-border-width-thin) solid var(--neo-color-border-default);
+    border-radius: var(--neo-radius-medium);
+    min-height   : 200px;
+    overflow     : hidden;
+
+    .neo-grid-row {
+        cursor: pointer;
+    }
+
+    .explorer-metric-cell {
+        font-family          : var(--neo-font-family-mono);
+        font-size            : var(--neo-font-size-caption);
+        font-variant-numeric : tabular-nums;
+    }
+
+    .explorer-runs-cell {
+        font-weight: var(--neo-font-weight-semibold);
+    }
+
+    .explorer-metric-na {
+        color      : var(--neo-color-text-subtle);
+        font-family: var(--neo-font-family-mono);
+        font-size  : var(--neo-font-size-caption);
+    }
+
+    .explorer-rate-all-pass {
+        color      : var(--neo-color-text-success);
+        font-weight: var(--neo-font-weight-semibold);
+    }
+
+    .explorer-rate-partial {
+        color      : var(--neo-color-text-warning);
+        font-weight: var(--neo-font-weight-semibold);
+    }
+
+    .explorer-rate-all-fail {
+        color      : var(--neo-color-text-danger);
+        font-weight: var(--neo-font-weight-semibold);
+    }
+
+    .explorer-non-comparable {
+        color     : var(--neo-color-text-warning);
+        font-style: italic;
+    }
+
+    .explorer-pill-comparable {
+        color      : var(--neo-color-text-success);
+        font-size  : var(--neo-font-size-caption);
+        font-weight: var(--neo-font-weight-medium);
+    }
+
+    .explorer-pill-non-comparable {
+        background-color: var(--neo-color-background-warning-subtle);
+        color           : var(--neo-color-text-warning);
+        font-size       : var(--neo-font-size-caption);
+        font-weight     : var(--neo-font-weight-semibold);
+    }
+}
