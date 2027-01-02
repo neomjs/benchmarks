@@ -43,7 +43,7 @@ The summarized, version-controlled benchmark reports are generated in the root d
 - **[Combined Big Data Showdown (`COMBINED_BIG_DATA_REPORT.md`)](./COMBINED_BIG_DATA_REPORT.md)**: Head-to-head comparison of published `neo.mjs` (latest committed report: `14.2.0` in [`reports/big-data-2026-12-11.json`](./reports/big-data-2026-12-11.json); no manual engine patches required) vs. `React 19.1.1 + AG Grid Community 36.2.0` (`animateRows={false}`, `vite preview`).
 - **[Neo.mjs Big Data Results (`BENCHMARK_RESULTS_NEO_BIG_DATA.md`)](./BENCHMARK_RESULTS_NEO_BIG_DATA.md)**
 - **[React + AG Grid Big Data Results (`BENCHMARK_RESULTS_REACT_BIG_DATA.md`)](./BENCHMARK_RESULTS_REACT_BIG_DATA.md)**
-- **[Scrolling Suite Results (`BENCHMARK_RESULTS_NEO.md` / `BENCHMARK_RESULTS_REACT.md` / `BENCHMARK_RESULTS_SOLID.md`)](./BENCHMARK_RESULTS_NEO.md)**
+- **[Scrolling Suite Results (`BENCHMARK_RESULTS_NEO.md` / `BENCHMARK_RESULTS_REACT.md` / `BENCHMARK_RESULTS_SOLID.md`)](./BENCHMARK_RESULTS_NEO.md)** — *(Historical August 2025 reports; printed success rates are unmeasured/biased due to a placeholder-check & timeout bug tracked in [#86](https://github.com/neomjs/benchmarks/issues/86) — do not cite those rates until `#86` lands and the suite is re-run.)*
 
 ### Latest Big Data Highlights (Chromium Production, 5-Run Average, Apple M5 Max, `neo.mjs 14.2.0`)
 
