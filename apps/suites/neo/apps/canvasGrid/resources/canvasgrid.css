@@ -1,0 +1,83 @@
+.cg-neo-viewport {
+    background: #0b1020;
+    color: #e2e8f0;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.cg-neo-toolbar {
+    height: 48px;
+    flex: 0 0 48px;
+    padding: 0 16px;
+    gap: 12px;
+    background: #111827;
+    border-bottom: 1px solid #1e293b;
+    align-items: center;
+}
+
+.cg-neo-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #f8fafc;
+    margin-right: 8px;
+    white-space: nowrap;
+}
+
+.cg-neo-filter-field {
+    width: 260px;
+}
+
+.cg-neo-row-count {
+    margin-left: auto;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.cg-neo-split {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.cg-neo-canvas-pane {
+    width: 584px;
+    flex: 0 0 584px;
+    padding: 12px;
+    gap: 10px;
+    background: #0f172a;
+    border-right: 1px solid #1e293b;
+    align-items: center;
+    box-sizing: border-box;
+}
+
+.cg-neo-canvas-surface {
+    width: 560px;
+    height: 560px;
+    flex: 0 0 560px;
+    display: block;
+    box-sizing: content-box;
+    outline: 1px solid #334155;
+    border-radius: 4px;
+    background: #0b1020;
+}
+
+.cg-neo-canvas-caption {
+    width: 560px;
+    font-size: 12px;
+    color: #94a3b8;
+    display: flex;
+    justify-content: space-between;
+}
+
+.cg-neo-grid {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 656px;
+}
+
+.cg-neo-grid .neo-grid-header-toolbar {
+    height: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    box-sizing: border-box;
+}

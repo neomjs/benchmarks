@@ -27,5 +27,7 @@
             "output": "vdomworker.js"
         }
     },
-    "apps": []
+    "apps": [
+        "CanvasGrid"
+    ]
 }
