@@ -2921,6 +2921,15 @@ async function main() {
 
     const runArms = args.includes('--run-all') ? taskArms : getAllFlags('--run-arm');
     if (runArms.length > 0) {
+        const explicitTask = getFlag('--task');
+        for (const arm of runArms) {
+            const decl = getArmDeclaration(arm);
+            if (explicitTask && decl.task !== taskOpt) {
+                console.error(`Arm '${arm}' belongs to task '${decl.task}', not '${taskOpt}'`);
+                process.exitCode = 1;
+                return;
+            }
+        }
         const resolvedHarness = harnessOpt || (modelOpt?.startsWith('gemini') ? 'gemini' : 'claude-code'),
               codexBin        = getFlag('--codex-bin') || 'codex',
               runsOpt         = getFlag('--runs'),

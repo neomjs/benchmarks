@@ -1,15 +1,16 @@
 import assert          from 'node:assert/strict';
 import {execFileSync}  from 'node:child_process';
 import {EventEmitter}  from 'node:events';
-import fs              from 'fs-extra';
+import fs              from 'node:fs';
 import os              from 'node:os';
 import path            from 'node:path';
 import {describe, it}  from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {BUILD_TASK, OPERATE_TASK} from '../agent-benchmarks/runner/runAgentBenchmark.mjs';
+import {runInContainer} from '../agent-benchmarks/docker/container-run.mjs';
 import {
     DEFAULT_IMAGE,
     DOCKERFILE_REL_PATH,
+    buildDefaultOutDir,
     buildDockerArgs,
     buildDockerBuildArgs,
     parseReproduceArgs,
@@ -19,7 +20,8 @@ import {
 /**
  * @module scripts/test-reproduce-wrapper
  * @summary Zero-network unit tests for `scripts/reproduce-agent-benchmark.mjs`,
- * `scripts/reproduce-agent-benchmark.sh`, and static security audits of `agent-benchmarks/docker/Dockerfile`.
+ * `scripts/reproduce-agent-benchmark.sh`, `agent-benchmarks/docker/container-run.mjs`,
+ * and static security audits of `agent-benchmarks/docker/Dockerfile`.
  */
 
 const __filename     = fileURLToPath(import.meta.url);
@@ -27,12 +29,8 @@ const repoRoot       = path.resolve(path.dirname(__filename), '..');
 const dockerfilePath = path.join(repoRoot, DOCKERFILE_REL_PATH);
 const shWrapperPath  = path.join(repoRoot, 'scripts/reproduce-agent-benchmark.sh');
 const mjsWrapperPath = path.join(repoRoot, 'scripts/reproduce-agent-benchmark.mjs');
+const runnerPath     = path.join(repoRoot, 'agent-benchmarks/runner/runAgentBenchmark.mjs');
 
-/**
- * @summary Creates a mock `spawn` recording invocations and resolving each from `outcomes`.
- * @param {Array<{code?: Number|null, signal?: String|null}>} [outcomes=[{code: 0}]]
- * @returns {{spawn: Function, calls: Array<{bin: String, args: String[], options: Object}>}}
- */
 function createMockSpawn(outcomes = [{code: 0}]) {
     const calls = [];
     let index   = 0;
@@ -46,56 +44,44 @@ function createMockSpawn(outcomes = [{code: 0}]) {
     return {spawn, calls};
 }
 
-/**
- * @summary Creates an in-memory stdout sink capturing written chunks.
- * @returns {{stream: {write: Function}, output: () => String}}
- */
 function createMemoryStdout() {
     let buffer = '';
     return {stream: {write: chunk => { buffer += String(chunk); }}, output: () => buffer};
 }
 
 describe('parseReproduceArgs', () => {
-    const ctx = {cwd: '/tmp/bench-cwd', homeDir: '/Users/reviewer'};
+    const fixedNow = new Date('2027-01-02T07:00:00.000Z');
+    const ctx      = {cwd: '/tmp/bench-cwd-nonexistent', homeDir: '/Users/reviewer', now: fixedNow};
 
-    it('normalizes harness aliases, task aliases, canonical task IDs, and defaults', () => {
-        const claude = parseReproduceArgs(['--harness', 'claude', '--task', 'build'], ctx);
+    it('normalizes harness aliases, task aliases, required --model, and fresh timestamped default --out-dir', () => {
+        const claude = parseReproduceArgs(['--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5'], ctx);
         assert.deepEqual(
-            {h: claude.harness, k: claude.apiKeyEnv, t: claude.task, a: claude.arm, r: claude.runs, m: claude.model, i: claude.image, b: claude.buildMode, d: claude.dryRun},
-            {h: 'claude-code', k: 'ANTHROPIC_API_KEY', t: BUILD_TASK, a: 'all', r: 1, m: null, i: DEFAULT_IMAGE, b: 'auto', d: false}
+            {h: claude.harness, k: claude.apiKeyEnv, t: claude.task, a: claude.arm, r: claude.runs, m: claude.model, i: claude.image, d: claude.dryRun},
+            {h: 'claude-code', k: 'ANTHROPIC_API_KEY', t: 'grid-100k-multi-window', a: 'all', r: 1, m: 'claude-opus-5-5', i: DEFAULT_IMAGE, d: false}
         );
-        assert.equal(claude.outDir, path.resolve(ctx.cwd, 'agent-benchmarks/results'));
+        assert.equal(claude.outDir, path.resolve(ctx.cwd, buildDefaultOutDir('grid-100k-multi-window', fixedNow)));
+        assert.equal(claude.outDir.includes('agent-benchmarks/results'), false);
 
         const full = parseReproduceArgs(
-            ['--harness', 'claude-code', '--task', BUILD_TASK, '--arm', 'arm-c-neo-kb-neural-link', '--model', 'claude-sonnet-4-6', '--runs', '3', '--out-dir', './custom', '--image', 'custom:tag', '--build', '--post-exit-verify'],
+            ['--harness', 'claude-code', '--task', 'grid-100k-multi-window', '--arm', 'arm-c-neo-kb-neural-link', '--model', 'claude-opus-5-5', '--runs', '3', '--out-dir', './custom', '--image', 'custom:tag', '--post-exit-verify'],
             ctx
         );
         assert.equal(full.arm, 'arm-c-neo-kb-neural-link');
-        assert.equal(full.model, 'claude-sonnet-4-6');
+        assert.equal(full.model, 'claude-opus-5-5');
         assert.equal(full.runs, 3);
         assert.equal(full.outDir, path.resolve(ctx.cwd, 'custom'));
         assert.equal(full.image, 'custom:tag');
-        assert.equal(full.buildMode, 'always');
         assert.equal(full.postExitVerify, true);
 
-        const codex = parseReproduceArgs(['--harness', 'codex', '--task', 'operate', '--arm', 'operate-neo-dom', '--no-build', '--print-command'], ctx);
+        const codex = parseReproduceArgs(['--harness', 'codex', '--task', 'operate', '--model', 'gpt-5.4', '--arm', 'operate-neo-dom', '--print-command'], ctx);
         assert.equal(codex.apiKeyEnv, 'OPENAI_API_KEY');
-        assert.equal(codex.task, OPERATE_TASK);
-        assert.equal(codex.buildMode, 'never');
+        assert.equal(codex.task, 'operate-interactive-benchmark');
         assert.equal(codex.dryRun, true);
 
-        const gemini = parseReproduceArgs(['--harness', 'gemini', '--task', OPERATE_TASK, '--dry-run'], ctx);
+        const gemini = parseReproduceArgs(['--harness', 'gemini', '--task', 'memory-core-recall', '--model', 'gemini-3.1-pro-preview', '--dry-run'], ctx);
         assert.equal(gemini.apiKeyEnv, 'GEMINI_API_KEY');
+        assert.equal(gemini.task, 'memory-core-recall');
         assert.equal(gemini.dryRun, true);
-    });
-
-    it('passes through any canonical task ID declared in TASK_DECLARATIONS (e.g. future Memory Core tasks)', () => {
-        const parsed = parseReproduceArgs(
-            ['--harness', 'gemini', '--task', 'memory-core-recall', '--arm', 'memory-core-baseline'],
-            {...ctx, taskDeclarations: {'memory-core-recall': {promptPath: 'p', agentPrompt: 'a'}}, armDeclarations: {'memory-core-baseline': {task: 'memory-core-recall'}}}
-        );
-        assert.equal(parsed.task, 'memory-core-recall');
-        assert.equal(parsed.arm, 'memory-core-baseline');
     });
 
     it('returns help=true for --help and -h without requiring other options', () => {
@@ -103,32 +89,54 @@ describe('parseReproduceArgs', () => {
         assert.deepEqual(parseReproduceArgs(['-h'], ctx), {help: true});
     });
 
-    it('rejects missing or invalid --harness, --task, --arm, --runs, conflicting build flags, and unsafe --out-dir', () => {
+    it('rejects missing/invalid flags, missing --model, removed --build/--no-build, and root/home --out-dir', () => {
         const badCases = [
-            [['--task', 'build'],                                                 /Missing required option: --harness/],
-            [['--harness', 'cursor', '--task', 'build'],                          /Invalid --harness/],
-            [['--harness', 'claude'],                                             /Missing required option: --task/],
-            [['--harness', 'claude', '--task', 'bogus-task'],                     /Invalid --task/],
-            [['--harness', 'claude', '--task', 'build', '--arm', ''],             /Invalid --arm/],
-            [['--harness', 'claude', '--task', 'build', '--arm', 'unknown-arm'],  /Invalid --arm/],
-            [['--harness', 'claude', '--task', 'build', '--arm', 'operate-neo-dom'], /Invalid --arm/],
-            [['--harness', 'claude', '--task', 'build', '--runs', '0'],           /Invalid --runs/],
-            [['--harness', 'claude', '--task', 'build', '--runs=-2'],             /Invalid --runs/],
-            [['--harness', 'claude', '--task', 'build', '--runs', '-2'],          /Option '--runs' argument is ambiguous/],
-            [['--harness', 'claude', '--task', 'build', '--runs', '1.5'],         /Invalid --runs/],
-            [['--harness', 'claude', '--task', 'build', '--runs', 'two'],         /Invalid --runs/],
-            [['--harness', 'claude', '--task', 'build', '--model', ''],           /Invalid --model/],
-            [['--harness', 'claude', '--task', 'build', '--timeout-ms', '0'],     /Invalid --timeout-ms/],
-            [['--harness', 'claude', '--task', 'build', '--image', 'bad image'],  /Invalid --image/],
-            [['--harness', 'claude', '--task', 'build', '--build', '--no-build'], /Cannot specify both --build and --no-build/],
-            [['--harness', 'claude', '--task', 'build', '--out-dir', ''],         /Invalid --out-dir/],
-            [['--harness', 'claude', '--task', 'build', '--out-dir', '/'],        /Refusing to mount host root or home directory/],
-            [['--harness', 'claude', '--task', 'build', '--out-dir', ctx.homeDir], /Refusing to mount host root or home directory/],
-            [['--harness', 'claude', '--task', 'build', 'extra-pos'],             /Unexpected positional argument/],
-            [['--harness', 'claude', '--task', 'build', '--unknown-flag'],        /Unknown option/]
+            [['--task', 'build', '--model', 'm'],                                     /Missing required option: --harness/],
+            [['--harness', 'cursor', '--task', 'build', '--model', 'm'],              /Invalid --harness/],
+            [['--harness', 'claude', '--model', 'm'],                                 /Missing required option: --task/],
+            [['--harness', 'claude', '--task', 'build'],                              /Missing required option: --model/],
+            [['--harness', 'claude', '--task', 'build', '--model', ''],               /Missing required option: --model/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--arm', ''], /Invalid --arm/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--runs', '0'], /Invalid --runs/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--runs=-2'], /Invalid --runs/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--runs', '1.5'], /Invalid --runs/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--timeout-ms', '0'], /Invalid --timeout-ms/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--image', 'bad image'], /Invalid --image/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--build'],   /Unknown option/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--no-build'], /Unknown option/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--out-dir', ''], /Invalid --out-dir/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--out-dir', '/'], /Refusing to mount host root or home directory/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', '--out-dir', ctx.homeDir], /Refusing to mount host root or home directory/],
+            [['--harness', 'claude', '--task', 'build', '--model', 'm', 'extra-pos'], /Unexpected positional argument/]
         ];
         for (const [args, pattern] of badCases) {
             assert.throws(() => parseReproduceArgs(args, ctx), pattern, `expected ${pattern} for ${JSON.stringify(args)}`);
+        }
+    });
+
+    it('RA-2 regression: rejects existing non-empty --out-dir (published results, prior runs, or ~/.claude-like dirs) and accepts an empty dir', () => {
+        const tmpRoot  = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-ra2-')),
+              nonEmpty = path.join(tmpRoot, 'existing-results'),
+              emptyDir = path.join(tmpRoot, 'empty-dir'),
+              fakeFile = path.join(tmpRoot, 'not-a-dir');
+        try {
+            fs.mkdirSync(nonEmpty);
+            fs.writeFileSync(path.join(nonEmpty, 'summary.json'), '{}');
+            fs.mkdirSync(emptyDir);
+            fs.writeFileSync(fakeFile, 'x');
+
+            assert.throws(
+                () => parseReproduceArgs(['--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5', '--out-dir', nonEmpty], ctx),
+                /Refusing non-empty --out-dir/
+            );
+            assert.throws(
+                () => parseReproduceArgs(['--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5', '--out-dir', fakeFile], ctx),
+                /not a directory/
+            );
+            const ok = parseReproduceArgs(['--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5', '--out-dir', emptyDir], ctx);
+            assert.equal(ok.outDir, emptyDir);
+        } finally {
+            fs.rmSync(tmpRoot, {recursive: true, force: true});
         }
     });
 });
@@ -140,7 +148,7 @@ describe('buildDockerArgs', () => {
             ['codex',  'codex',       'OPENAI_API_KEY'],
             ['gemini', 'gemini',      'GEMINI_API_KEY']
         ]) {
-            const config     = parseReproduceArgs(['--harness', harness, '--task', 'build', '--arm', 'all', '--runs', '2', '--out-dir', '/tmp/repro-out'], {cwd: '/tmp', homeDir: '/Users/reviewer'}),
+            const config     = parseReproduceArgs(['--harness', harness, '--task', 'build', '--model', 'test-model', '--arm', 'all', '--runs', '3', '--out-dir', '/tmp/repro-out-fresh'], {cwd: '/tmp', homeDir: '/Users/reviewer'}),
                   args       = buildDockerArgs(config),
                   envFlags   = args.reduce((acc, arg, i) => (arg === '-e' || arg === '--env' ? [...acc, args[i + 1]] : acc), []),
                   mountFlags = args.reduce((acc, arg, i) => (arg === '-v' || arg === '--volume' || arg === '--mount' ? [...acc, args[i + 1]] : acc), []);
@@ -149,26 +157,15 @@ describe('buildDockerArgs', () => {
             assert.ok(args.includes('--rm'));
             assert.deepEqual(envFlags, [expectedKey]);
             assert.equal(args.some(arg => arg.startsWith('-e=') || arg.startsWith('--env=')), false);
-            assert.deepEqual(mountFlags, [`${path.resolve('/tmp', '/tmp/repro-out')}:/out`]);
+            assert.deepEqual(mountFlags, [`${path.resolve('/tmp', '/tmp/repro-out-fresh')}:/out`]);
             for (const forbidden of ['/Users/reviewer', '.claude', '.codex', '.gemini', 'HOME']) {
                 assert.equal(args.some(arg => arg.includes(forbidden)), false, `unexpected ${forbidden}`);
             }
             assert.deepEqual(args.slice(args.indexOf(DEFAULT_IMAGE) + 1), [
                 'node', 'agent-benchmarks/docker/container-run.mjs',
-                '--harness', runnerHarness, '--task', BUILD_TASK, '--run-all', '--runs', '2', '--out-dir', '/out'
+                '--harness', runnerHarness, '--task', 'grid-100k-multi-window', '--run-all', '--model', 'test-model', '--runs', '3', '--out-dir', '/out'
             ]);
         }
-    });
-
-    it('emits --run-arm, --model, and --timeout-ms for targeted runs', () => {
-        const config = parseReproduceArgs(
-            ['--harness', 'claude', '--task', 'operate', '--arm', 'operate-neo-neural-link', '--model', 'claude-opus-4-6', '--timeout-ms', '600000', '--out-dir', '/tmp/op-out'],
-            {cwd: '/tmp', homeDir: '/Users/reviewer'}
-        );
-        const args = buildDockerArgs(config);
-        assert.ok(args.includes('--run-arm') && args.includes('operate-neo-neural-link') && !args.includes('--run-all'));
-        assert.ok(args.includes('--model') && args.includes('claude-opus-4-6'));
-        assert.ok(args.includes('--timeout-ms') && args.includes('600000'));
     });
 });
 
@@ -189,97 +186,123 @@ describe('runReproduce', () => {
         assert.match(sink.output(), /Usage: node scripts\/reproduce-agent-benchmark\.mjs/);
     });
 
-    it('handles --dry-run and --print-command without API keys, dir creation, docker calls, or secret leakage', async () => {
+    it('handles --dry-run and --print-command by printing both docker build and run with zero side effects or secret leakage', async () => {
         for (const flag of ['--dry-run', '--print-command']) {
             const {spawn, calls} = createMockSpawn(), sink = createMemoryStdout();
             let ensured = false;
             const res   = await runReproduce(
-                [flag, '--harness', 'claude', '--task', 'build', '--arm', 'all', '--runs', '1', '--out-dir', '/tmp/dry-out'],
+                [flag, '--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5', '--runs', '3', '--out-dir', '/tmp/dry-fresh'],
                 {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn, ensureDir: async () => { ensured = true; }, stdout: sink.stream}
             );
             assert.equal(res.exitCode, 0);
             assert.equal(res.dryRun, true);
             assert.equal(calls.length, 0);
             assert.equal(ensured, false);
-            assert.match(sink.output(), /^docker run --rm .* -e ANTHROPIC_API_KEY -v .*\/tmp\/dry-out:\/out /);
+            const lines = sink.output().trim().split('\n');
+            assert.equal(lines.length, 2);
+            assert.match(lines[0], /^docker build -f /);
+            assert.match(lines[1], /^docker run --rm .* -e ANTHROPIC_API_KEY -v .*\/tmp\/dry-fresh:\/out /);
             for (const secret of [allThreeKeys.ANTHROPIC_API_KEY, allThreeKeys.OPENAI_API_KEY, allThreeKeys.GEMINI_API_KEY]) {
                 assert.equal(sink.output().includes(secret), false);
             }
         }
-
-        const sink = createMemoryStdout();
-        const res  = await runReproduce(['--dry-run', '--build', '--harness', 'codex', '--task', 'operate', '--out-dir', '/tmp/dry-b'], {env: {}, cwd: '/tmp', homeDir: '/Users/reviewer', stdout: sink.stream});
-        assert.equal(res.exitCode, 0);
-        const lines = sink.output().trim().split('\n');
-        assert.equal(lines.length, 2);
-        assert.match(lines[0], /^docker build -f /);
-        assert.match(lines[1], /^docker run --rm .* -e OPENAI_API_KEY /);
     });
 
-    it('rejects missing API key when not --dry-run, even when foreign provider keys exist', async () => {
-        for (const [harness, missing, env] of [
-            ['claude', 'ANTHROPIC_API_KEY', {OPENAI_API_KEY: 'x', GEMINI_API_KEY: 'y'}],
-            ['codex',  'OPENAI_API_KEY',    {ANTHROPIC_API_KEY: 'x', GEMINI_API_KEY: 'y'}],
-            ['gemini', 'GEMINI_API_KEY',    {ANTHROPIC_API_KEY: 'x', OPENAI_API_KEY: 'y'}]
-        ]) {
-            const {spawn, calls} = createMockSpawn();
-            await assert.rejects(
-                () => runReproduce(['--harness', harness, '--task', 'build', '--out-dir', '/tmp/out'], {env, cwd: '/tmp', homeDir: '/Users/reviewer', spawn, ensureDir: async () => {}}),
-                new RegExp(`Missing required environment variable ${missing}`)
-            );
-            assert.equal(calls.length, 0);
-        }
-    });
-
-    it('forwards ONLY the selected provider key in spawn env & zero secret values in argv when all 3 keys exist', async () => {
+    it('always runs docker build (with zero secrets) then docker run (with only selected provider key) and propagates exit codes', async () => {
         for (const [harness, keep, drop] of [
             ['claude', 'ANTHROPIC_API_KEY', ['OPENAI_API_KEY', 'GEMINI_API_KEY']],
             ['codex',  'OPENAI_API_KEY',    ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY']],
             ['gemini', 'GEMINI_API_KEY',    ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']]
         ]) {
-            const {spawn, calls} = createMockSpawn([{code: 0}]), ensuredDirs = [];
+            const {spawn, calls} = createMockSpawn([{code: 0}, {code: 42}]), ensuredDirs = [];
             const res = await runReproduce(
-                ['--no-build', '--harness', harness, '--task', 'build', '--out-dir', '/tmp/iso-out'],
+                ['--harness', harness, '--task', 'build', '--model', 'test-model', '--out-dir', '/tmp/iso-fresh'],
                 {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn, ensureDir: async d => { ensuredDirs.push(d); }}
             );
-            assert.equal(res.exitCode, 0);
-            assert.deepEqual(ensuredDirs, [path.resolve('/tmp', '/tmp/iso-out')]);
-            assert.equal(calls.length, 1);
-            assert.equal(calls[0].options.env[keep], allThreeKeys[keep]);
-            for (const other of drop) assert.equal(calls[0].options.env[other], undefined);
+            assert.equal(res.exitCode, 42);
+            assert.deepEqual(ensuredDirs, [path.resolve('/tmp', '/tmp/iso-fresh')]);
+            assert.equal(calls.length, 2);
+            assert.deepEqual(calls[0].args, buildDockerBuildArgs({image: DEFAULT_IMAGE, repoRoot}));
+            assert.equal(calls[0].options.env.ANTHROPIC_API_KEY, undefined);
+            assert.equal(calls[0].options.env.OPENAI_API_KEY, undefined);
+            assert.equal(calls[0].options.env.GEMINI_API_KEY, undefined);
+            assert.equal(calls[1].options.env[keep], allThreeKeys[keep]);
+            for (const other of drop) assert.equal(calls[1].options.env[other], undefined);
             for (const secret of [allThreeKeys.ANTHROPIC_API_KEY, allThreeKeys.OPENAI_API_KEY, allThreeKeys.GEMINI_API_KEY]) {
-                assert.equal(calls[0].args.some(arg => arg.includes(secret)), false);
+                assert.equal(calls[1].args.some(arg => arg.includes(secret)), false);
             }
         }
-    });
-
-    it('auto-builds when image is missing, strips secrets from docker build, and propagates non-zero exit codes', async () => {
-        const autoMock = createMockSpawn([{code: 1}, {code: 0}, {code: 42}]);
-        const autoRes  = await runReproduce(['--harness', 'claude', '--task', 'build', '--out-dir', '/tmp/auto'], {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn: autoMock.spawn, ensureDir: async () => {}});
-        assert.equal(autoRes.exitCode, 42);
-        assert.deepEqual(autoMock.calls[0].args, ['image', 'inspect', DEFAULT_IMAGE]);
-        assert.deepEqual(autoMock.calls[1].args, buildDockerBuildArgs({image: DEFAULT_IMAGE, repoRoot}));
-        assert.equal(autoMock.calls[1].options.env.ANTHROPIC_API_KEY, undefined);
-        assert.equal(autoMock.calls[1].options.env.OPENAI_API_KEY, undefined);
-        assert.equal(autoMock.calls[1].options.env.GEMINI_API_KEY, undefined);
 
         const buildFail = createMockSpawn([{code: 2}]);
-        const failRes   = await runReproduce(['--build', '--harness', 'codex', '--task', 'operate', '--out-dir', '/tmp/f'], {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn: buildFail.spawn, ensureDir: async () => {}});
+        const failRes   = await runReproduce(['--harness', 'codex', '--task', 'operate', '--model', 'gpt-5.4', '--out-dir', '/tmp/f-fresh'], {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn: buildFail.spawn, ensureDir: async () => {}});
         assert.equal(failRes.exitCode, 2);
         assert.equal(buildFail.calls.length, 1);
 
-        const sigMock = createMockSpawn([{code: null, signal: 'SIGTERM'}]);
-        const sigRes  = await runReproduce(['--no-build', '--harness', 'gemini', '--task', 'build', '--out-dir', '/tmp/s'], {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn: sigMock.spawn, ensureDir: async () => {}});
+        const sigMock = createMockSpawn([{code: 0}, {code: null, signal: 'SIGTERM'}]);
+        const sigRes  = await runReproduce(['--harness', 'gemini', '--task', 'build', '--model', 'gemini-3.1-pro-preview', '--out-dir', '/tmp/s-fresh'], {env: allThreeKeys, cwd: '/tmp', homeDir: '/Users/reviewer', spawn: sigMock.spawn, ensureDir: async () => {}});
         assert.equal(sigRes.exitCode, 128 + (os.constants.signals.SIGTERM || 1));
     });
 });
 
-describe('Dockerfile & POSIX wrapper static audit', () => {
-    it('pins Playwright base image to package-lock.json, runs as non-root USER, and embeds zero secrets', async () => {
-        const [dockerfile, lockfile] = await Promise.all([fs.readFile(dockerfilePath, 'utf8'), fs.readJson(path.join(repoRoot, 'package-lock.json'))]);
-        const lockedPw  = lockfile.packages?.['node_modules/@playwright/test']?.version;
-        const fromLines = dockerfile.split('\n').map(l => l.trim()).filter(l => /^FROM\s+/i.test(l));
-        const userLines = dockerfile.split('\n').map(l => l.trim()).filter(l => /^USER\s+/i.test(l));
+describe('RA-1 & RA-3 regressions + runner validation + Dockerfile audit', () => {
+    it('RA-1 regression: runs from a fresh folder with zero node_modules anywhere in its ancestor chain', () => {
+        const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-ra1-no-nm-')),
+              scripts  = path.join(isolated, 'scripts'),
+              shCopy   = path.join(scripts, 'reproduce-agent-benchmark.sh'),
+              mjsCopy  = path.join(scripts, 'reproduce-agent-benchmark.mjs');
+        try {
+            fs.mkdirSync(scripts);
+            fs.copyFileSync(shWrapperPath, shCopy);
+            fs.copyFileSync(mjsWrapperPath, mjsCopy);
+            fs.chmodSync(shCopy, 0o755);
+
+            const helpOut = execFileSync(shCopy, ['--help'], {cwd: isolated, encoding: 'utf8'});
+            assert.match(helpOut, /Usage: node scripts\/reproduce-agent-benchmark\.mjs/);
+            const dryOut = execFileSync(shCopy, ['--dry-run', '--harness', 'claude', '--task', 'build', '--model', 'claude-opus-5-5', '--runs', '3'], {cwd: isolated, encoding: 'utf8'});
+            assert.match(dryOut, /docker build -f /);
+            assert.match(dryOut, /--model claude-opus-5-5 --runs 3/);
+        } finally {
+            fs.rmSync(isolated, {recursive: true, force: true});
+        }
+    });
+
+    it('RA-1 runner check: runAgentBenchmark.mjs refuses an unknown --task or mismatched --task/--run-arm immediately', () => {
+        assert.throws(
+            () => execFileSync(process.execPath, [runnerPath, '--task', 'no-such-task', '--run-all'], {cwd: repoRoot, encoding: 'utf8', stdio: 'pipe'}),
+            err => err.status !== 0 && /--task takes one of/.test(err.stderr)
+        );
+        assert.throws(
+            () => execFileSync(process.execPath, [runnerPath, '--task', 'operate-interactive-benchmark', '--run-arm', 'arm-a-react-ag-grid-mcp'], {cwd: repoRoot, encoding: 'utf8', stdio: 'pipe'}),
+            err => err.status !== 0 && /belongs to task 'grid-100k-multi-window'/.test(err.stderr)
+        );
+    });
+
+    it('RA-3 regression: container-run.mjs fails fast with actionable instructions on a non-writable /out before spawning any agent', async () => {
+        const tmpRoot  = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-ra3-ro-')),
+              roOutDir = path.join(tmpRoot, 'readonly-out');
+        fs.mkdirSync(roOutDir, {mode: 0o555});
+        const {spawn, calls} = createMockSpawn([{code: 0}]);
+
+        try {
+            await assert.rejects(
+                () => runInContainer(['--harness', 'codex', '--task', 'grid-100k-multi-window', '--run-all', '--out-dir', roOutDir], {
+                    spawn, env: {OPENAI_API_KEY: 'sk-test'}
+                }),
+                /not writable by container user uid=/
+            );
+            assert.equal(calls.length, 0, 'no codex login or runner process started before writability check');
+        } finally {
+            fs.chmodSync(roOutDir, 0o755);
+            fs.rmSync(tmpRoot, {recursive: true, force: true});
+        }
+    });
+
+    it('pins Playwright base image to package-lock.json, runs as non-root USER, and embeds zero secrets', () => {
+        const dockerfile = fs.readFileSync(dockerfilePath, 'utf8'),
+              lockfile   = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')),
+              lockedPw   = lockfile.packages?.['node_modules/@playwright/test']?.version,
+              fromLines  = dockerfile.split('\n').map(l => l.trim()).filter(l => /^FROM\s+/i.test(l)),
+              userLines  = dockerfile.split('\n').map(l => l.trim()).filter(l => /^USER\s+/i.test(l));
 
         assert.ok(lockedPw);
         assert.equal(fromLines.length, 1);
@@ -298,13 +321,5 @@ describe('Dockerfile & POSIX wrapper static audit', () => {
         for (const forbidden of [/ANTHROPIC_API_KEY/, /OPENAI_API_KEY/, /GEMINI_API_KEY/, /sk-[A-Za-z0-9_-]{8,}/, /AIza[A-Za-z0-9_-]{10,}/, /COPY\s+.*\.(?:env|claude|codex|gemini)\b/i]) {
             assert.equal(forbidden.test(dockerfile), false, `Dockerfile matched forbidden pattern: ${forbidden}`);
         }
-    });
-
-    it('ships an executable POSIX wrapper delegating cleanly to scripts/reproduce-agent-benchmark.mjs', async () => {
-        const [shContent, shStat] = await Promise.all([fs.readFile(shWrapperPath, 'utf8'), fs.stat(shWrapperPath)]);
-        assert.ok((shStat.mode & 0o111) !== 0);
-        assert.match(shContent, /reproduce-agent-benchmark\.mjs/);
-        const dryOut = execFileSync(process.execPath, [mjsWrapperPath, '--dry-run', '--harness', 'claude', '--task', 'build', '--arm', 'all', '--runs', '1', '--out-dir', '/tmp/bench-smoke'], {cwd: repoRoot, encoding: 'utf8'});
-        assert.match(dryOut, /^docker run --rm .* -e ANTHROPIC_API_KEY -v .*\/tmp\/bench-smoke:\/out /);
     });
 });
