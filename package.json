@@ -18,6 +18,7 @@
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
         "test:reproduce-wrapper"                     : "node --test scripts/test-reproduce-wrapper.mjs",
+        "test:shared-floor"                          : "node --test tests/utils/shared-floor.test.mjs",
         "agent-benchmark:reproduce"                  : "node scripts/reproduce-agent-benchmark.mjs",
         "agent-benchmark:summary"                    : "node scripts/generate-agent-benchmark-summary.mjs agent-benchmarks/results --json agent-benchmarks/results/summary.json",
         "agent-benchmark:verify"                     : "node scripts/verify-agent-results.mjs",

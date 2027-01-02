@@ -7,6 +7,7 @@ on:
       - '.github/workflows/neo-benchmark-contracts.yml'
       - 'apps/bigData/neo/**'
       - 'apps/interactive-benchmark-neo/**'
+      - 'apps/suites/**'
       - 'package*.json'
       - 'playwright.config.mjs'
       - 'scripts/**'
@@ -26,6 +27,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run test:shared-floor
       - run: npx playwright install --with-deps chromium
       - run: node scripts/setup.mjs --neo-only --skip-root-install
       - run: npm run test:harness-contracts

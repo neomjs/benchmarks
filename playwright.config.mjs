@@ -34,8 +34,12 @@ const prodBaseURL = isReact ? 'http://localhost:4173' : `${neoOrigin}/dist/produ
  */
 export default defineConfig({
   testDir: './tests',
-  /* The hop trace is a diagnosis tool, not a benchmark: only `npm run benchmark:trace:neo-scroll` (NEO_TRACE=1) collects it */
-  testIgnore: process.env.NEO_TRACE === '1' ? undefined : /neo-big-data-trace\.spec\.mjs/,
+  /* Standalone suite specs under tests/suites/** manage their own build/server lifecycle;
+   * the hop trace is a diagnosis tool only collected when `NEO_TRACE=1` (`npm run benchmark:trace:neo-scroll`). */
+  testIgnore: [
+    /(?:^|[\\/])tests[\\/]suites[\\/]/,
+    ...(process.env.NEO_TRACE === '1' ? [] : [/neo-big-data-trace\.spec\.mjs/])
+  ],
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
