@@ -28,13 +28,20 @@ agent-benchmarks/
 ├── playwright.config.mjs
 ├── agent-benchmark-harness.spec.mjs
 ├── operate-task.spec.mjs
+├── operate-local-first.spec.mjs
 ├── tasks/
 │   ├── grid-100k-multi-window/
 │   │   ├── PROMPT.md
 │   │   ├── data/
 │   │   │   └── generateRows.mjs
 │   │   └── verify.spec.mjs
-│   └── operate-interactive-benchmark/
+│   ├── operate-interactive-benchmark/
+│   │   ├── PROMPT.md
+│   │   ├── operations.mjs
+│   │   ├── checker.mjs
+│   │   ├── apps.mjs
+│   │   └── scripted-run.mjs
+│   └── operate-local-first/
 │       ├── PROMPT.md
 │       ├── operations.mjs
 │       ├── checker.mjs
@@ -170,6 +177,30 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
 An app whose dependencies are missing is installed first (`npm ci`, `npm install` for the Neo app, which is also built with `npm run build-all -- -l no`); `--no-install` skips that and the arm's own `npm install`. `npm run test:operate-task` runs the three apps, the checker and the scripted operator, and the runner over the four arms with it.
 
 > **Dev-Server Bind Interface:** The React (Vite) and Angular dev servers are started with `--host 127.0.0.1` so they bind loopback only. Neo's `fileServer.mjs` in `neo.mjs@14.3.0` has no `--host` flag and listens on all interfaces (`0.0.0.0`/`::`), restricting requests via `Host`-header allowlisting to `localhost`, `*.localhost`, or IP literals.
+
+---
+
+## 5. The Local-First & Staged-Reconciliation Operate Task (`operate-local-first`)
+
+Alongside the static grid operations in `operate-interactive-benchmark`, [`tasks/operate-local-first/`](./tasks/operate-local-first) defines a deterministic 5-step Agent Operate task (`OPERATE_LOCAL_FIRST_TASK` in `TASK_DECLARATIONS`) targeting local-first durability and staged-change reconciliation workflows ([`PROMPT.md`](./tasks/operate-local-first/PROMPT.md)):
+
+1. **Edit live store records (`edit`)**: apply deterministic row updates (`row-1`, `row-2`) and commit them atomically to IndexedDB.
+2. **Inspect & resolve staged proposals (`resolveProposal`)**: reject stale-base proposal `prop-stale-1` (guarding against overwriting local edits) and accept current-base proposal `prop-reconciled-2` without clobbering unrelated local edits.
+3. **Verify single-step Undo/Redo integrity (`undo`, `redo`)**: step back and forward once over committed transactions while preserving consistent row and proposal state.
+4. **Cold-restart offline (`coldRestartOffline`)**: close all browser windows, switch offline, open a fresh window hydrated from the Service Worker shell and IndexedDB, and verify durable row state and undo history recovery with zero lost edits.
+5. **Reconnect & idempotent outbox sync (`reconnectAndSync`)**: reconnect to the controlled local mock `/api/sync` endpoint and flush the outbox with exactly-once acknowledgement (zero duplicate ACK writes on retry/reconnect).
+
+[`apps.mjs`](./tasks/operate-local-first/apps.mjs) provides a self-contained loopback fixture app (backed by real IndexedDB, a Service Worker offline app shell, and an in-process `/api/sync` ACK ledger) implementing the adapter contract so the task and checker are verified deterministically before framework arms bind to it. [`checker.mjs`](./tasks/operate-local-first/checker.mjs) exports `readLocalFirstState`, `readGridState`, and `checkOperateEndState({page, syncServer})`, validating the ordered `data-operations` journal, live DOM and persisted IndexedDB rows, proposal reconciliation, undo/redo snapshots, offline cold-restart recovery, and server-side idempotency ledger.
+
+```bash
+# Run the full Playwright verification suite for operate-local-first (happy path + full process offline cold restart + injected regressions)
+npm run test:operate-local-first
+
+# Drive the scripted no-model operator directly against a running fixture browser on CDP
+AGENT_BENCH_CDP_URL=http://127.0.0.1:<cdpPort> node ./agent-benchmarks/tasks/operate-local-first/scripted-run.mjs
+```
+
+`scripted-run.mjs` supports regression-injection flags (`--inject-stale-accept`, `--inject-drop-edit`, `--inject-duplicate-ack`) and `--skip=<opId>` so `agent-benchmarks/operate-local-first.spec.mjs` proves `checker.mjs` catches stale-proposal acceptance, lost edits across offline cold restart, and duplicate outbox ACK writes reliably.
 
 ### Held-Back Non-Neo Stack Majors
 

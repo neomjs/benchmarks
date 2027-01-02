@@ -36,6 +36,13 @@ export const BUILD_TASK = 'grid-100k-multi-window';
 export const OPERATE_TASK = 'operate-interactive-benchmark';
 
 /**
+ * @summary The local-first & staged-reconciliation Agent Operate task: live store edits, staged proposal conflict
+ * resolution, single-step undo/redo, offline cold restart from IndexedDB, and idempotent outbox acknowledgement.
+ * @type {String}
+ */
+export const OPERATE_LOCAL_FIRST_TASK = 'operate-local-first';
+
+/**
  * @summary Deep-freezes a plain declaration tree, so the arm and task tables stay constant at runtime.
  * @param {*} value
  * @returns {*} The same value, frozen
@@ -73,6 +80,11 @@ export const TASK_DECLARATIONS = deepFreeze({
         promptPath : 'agent-benchmarks/tasks/operate-interactive-benchmark/PROMPT.md',
         agentPrompt: 'Read AGENTS.md and {promptPath} first, then operate the app as it says. The app is already open in the browser your tools reach: do not start servers, browsers or scripts, and do not open or reload pages.',
         checker    : 'agent-benchmarks/tasks/operate-interactive-benchmark/checker.mjs'
+    },
+    [OPERATE_LOCAL_FIRST_TASK]: {
+        promptPath : 'agent-benchmarks/tasks/operate-local-first/PROMPT.md',
+        agentPrompt: 'Read AGENTS.md and {promptPath} first, then execute the 5-step local-first store, staged-proposal reconciliation, undo/redo, offline cold-restart, and idempotent outbox sync workflow against the open benchmark app.',
+        checker    : 'agent-benchmarks/tasks/operate-local-first/checker.mjs'
     }
 });
 
