@@ -4,6 +4,37 @@ Alongside the runtime UI latency benchmarks in `neomjs/benchmarks` (`Total Block
 
 ---
 
+## Quick Start: One-Command Containerized Reproduction
+
+External reviewers can reproduce any build or operate benchmark inside a clean-room, non-root Docker container ([`docker/Dockerfile`](./docker/Dockerfile)) with a single command. The container is pinned to `mcr.microsoft.com/playwright:v1.64.1-noble` (matching `package-lock.json`'s `@playwright/test@1.64.1`, shipping Node 26 and preinstalled Chromium) with `@anthropic-ai/claude-code`, `@openai/codex`, and `@google/gemini-cli` preinstalled and running as non-root `ubuntu` (UID 1000).
+
+```bash
+# 1. Claude Code — all 3 build arms (grid-100k-multi-window), 1 run each
+ANTHROPIC_API_KEY=... ./scripts/reproduce-agent-benchmark.sh \
+  --harness claude --task build --arm all --runs 1 --out-dir ./repro-results
+
+# 2. Codex CLI — single operate arm (operate-interactive-benchmark)
+OPENAI_API_KEY=... ./scripts/reproduce-agent-benchmark.sh \
+  --harness codex --task operate --arm operate-neo-neural-link --runs 1 --out-dir ./repro-results
+
+# 3. Gemini CLI — all 4 operate arms (cross-platform Node entrypoint)
+GEMINI_API_KEY=... npm run agent-benchmark:reproduce -- \
+  --harness gemini --task operate --arm all --runs 1 --out-dir ./repro-results
+
+# Preview the exact docker command without building, creating dirs, or requiring an API key
+./scripts/reproduce-agent-benchmark.sh \
+  --dry-run --harness claude --task build --arm all --runs 1 --out-dir ./repro-results
+```
+
+**Flags:** `--harness claude|claude-code|codex|gemini`, `--task build|operate|<canonical-task-id>`, `--arm <name|all>` (default: `all`), `--model <id>`, `--runs <n>` (default: `1`), `--out-dir <host-path>` (default: `./agent-benchmarks/results`), `--image <name>` (default: `neo-agent-benchmarks:local`), `--build` / `--no-build` (auto-builds on first run when omitted), `--dry-run` / `--print-command`, `--post-exit-verify`, `--timeout-ms <ms>`, `--help`.
+
+**Container Isolation Guarantees:**
+- **Single-key forwarding by name:** passes only `-e ANTHROPIC_API_KEY` (`claude`), `-e OPENAI_API_KEY` (`codex`), or `-e GEMINI_API_KEY` (`gemini`) into `docker run --rm` — never literal secret values in CLI arguments and never foreign provider keys.
+- **Output-only host mount:** mounts only `-v <resolved-out-dir>:/out` — never `$HOME`, `~/.claude`, `~/.codex`, `~/.gemini`, or the host filesystem.
+- **Verifiable output:** writes per-run `<arm>/run-<k>/manifest.json`, transcripts, comparison reports, and `/out/summary.json`, which you can verify offline with `npm run agent-benchmark:verify -- --dir ./repro-results`.
+
+---
+
 ## 1. The Three Experimental Arms
 
 All three arms receive the **exact same task specification** ([`tasks/grid-100k-multi-window/PROMPT.md`](./tasks/grid-100k-multi-window/PROMPT.md)), the **exact same deterministic 100,000-row dataset generator** ([`tasks/grid-100k-multi-window/data/generateRows.mjs`](./tasks/grid-100k-multi-window/data/generateRows.mjs)), the **exact same "Verify in the running app before you call a change done" discipline**, and are graded by the **exact same arm-agnostic Playwright verification suite** ([`tasks/grid-100k-multi-window/verify.spec.mjs`](./tasks/grid-100k-multi-window/verify.spec.mjs)):
@@ -48,6 +79,9 @@ agent-benchmarks/
 │   ├── operate-neo-dom/
 │   ├── operate-react-dom/
 │   └── operate-angular-dom/
+├── docker/
+│   ├── Dockerfile
+│   └── container-run.mjs
 ├── runner/
 │   └── runAgentBenchmark.mjs
 └── results/
