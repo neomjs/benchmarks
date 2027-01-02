@@ -29,6 +29,7 @@
     },
     "apps": [
         "CanvasGrid",
+        "LiveStream",
         "MultiWindow"
     ]
 }

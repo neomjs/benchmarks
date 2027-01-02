@@ -1,0 +1,76 @@
+.livestream-viewport {
+    background-color: #16181d;
+    height          : 100vh;
+    width           : 100vw;
+    overflow        : hidden;
+}
+
+.livestream-toolbar {
+    height          : 48px;
+    min-height      : 48px;
+    max-height      : 48px;
+    flex            : 0 0 48px;
+    box-sizing      : border-box;
+    background-color: #1e222a;
+    border-bottom   : 1px solid #2e3440;
+    gap             : 12px;
+    padding         : 0 14px;
+}
+
+.livestream-title {
+    color         : #f0f6fc;
+    font-size     : 14px;
+    font-weight   : 600;
+    letter-spacing: 0.01em;
+    white-space   : nowrap;
+}
+
+.livestream-badge {
+    background-color: #2b3240;
+    border          : 1px solid #3c4658;
+    border-radius   : 999px;
+    color           : #7ee787;
+    font-size       : 11px;
+    font-weight     : 600;
+    padding         : 2px 8px;
+    white-space     : nowrap;
+}
+
+.livestream-btn {
+    background-color: #2563eb;
+    border-color    : #3b82f6;
+    border-radius   : 6px;
+    color           : #ffffff;
+    font-size       : 12px;
+    font-weight     : 600;
+    height          : 28px;
+    padding         : 0 12px;
+}
+
+.livestream-btn.livestream-btn-active {
+    background-color: #b91c1c;
+    border-color    : #ef4444;
+}
+
+.livestream-status {
+    color               : #9da7b3;
+    font-size           : 12px;
+    font-variant-numeric: tabular-nums;
+    white-space         : nowrap;
+}
+
+.livestream-grid {
+    flex      : 1 1 auto;
+    min-height: 0;
+}
+
+.livestream-grid .neo-grid-header-toolbar {
+    height    : 36px;
+    min-height: 36px;
+    max-height: 36px;
+    box-sizing: border-box;
+}
+
+.livestream-grid .neo-grid-cell {
+    font-variant-numeric: tabular-nums;
+}

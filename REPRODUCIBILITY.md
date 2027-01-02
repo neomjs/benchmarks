@@ -366,3 +366,65 @@ Instead, `tests/utils/cdp-heap-helpers.mjs` uses Chromium CDP (`browser.newBrows
 4. Detach every attached CDP target session and the browser CDP session **before** closing native pages so Chromium's `SharedWorker` teardown never hangs.
 
 These figures measure **V8 JS heap only** (`Runtime.getHeapUsage`), which is distinct from external TypedArray/ArrayBuffer/Wasm backing stores, Blink native DOM memory, and OS total process RSS.
+
+## 7. 60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark
+
+This suite runs on the shared benchmark floor (`tests/utils/static-server.mjs`, `tests/utils/stats.mjs`, `tests/utils/receipt-writer.mjs`, `apps/suites/neo/`, and `apps/suites/react/`). Both production-built comparators share the identical deterministic **50,000 × 50** dataset (`paired-lcg-v1`), 60 Hz / `1,000` updates/sec tick schedule, and locked `32px` row / `36px` header / `48px` toolbar geometry (`apps/suites/shared/liveStream/streamGenerator.mjs`):
+
+- **Neo.mjs (`apps/suites/neo/apps/livestream/`)**: `neo.mjs@14.3.0` (`dist/production`), Turbo-mode `Neo.data.Store` (`autoInitRecords: false`) + `Neo.grid.Container` (`rowHeight: 32`) ingesting partial-field bulk updates (`grid.bulkUpdateRecords`) off the main thread in the App Worker.
+- **React + AG Grid (`apps/suites/react/apps/liveStream/`)**: React `19.1.1` + AG Grid Community `36.2.0` + Vite `7.1.2` (`vite build`), `getRowId`, `animateRows={false}`, explicit `rowHeight={32}` and `headerHeight={36}`, `asyncTransactionWaitMillis={16}`, and `applyTransactionAsync` merging partial updates against last-submitted row state (never stale `api.getRowNode(id).data`).
+
+### Install and Build Both Production Comparators
+
+```bash
+npm --prefix apps/suites/neo ci
+npm --prefix apps/suites/react ci
+npm run build:live-stream
+```
+
+Or build each shared suite workspace independently:
+
+```bash
+npm run build:suites:neo
+npm run build:suites:react
+```
+
+### Run Contracts, Correctness Controls, and Paired Timed Suite
+
+Fast zero-network contract verification (no browser required):
+
+```bash
+npm run test:shared-floor
+npm run test:live-stream:contracts
+```
+
+Publishable paired live-stream benchmark + strictly separated empirical correctness controls (5 alternating pairs, fresh Chromium browser per arm, warm-up enabled, 10-second timed 60 Hz stream + concurrent scroll/filter window, quiet-host guard refusing 1-minute load average `> 4`):
+
+```bash
+npm run test:live-stream
+```
+
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the suite's publication conditions (at least 5 complete pairs, warm-up enabled, `>= 10000 ms` timed window, exact row-height and visible-row parity, and 1-minute host load average `<= 4` as well as within any stricter `LIVE_STREAM_MAX_LOAD`) are not met:
+
+```bash
+LIVE_STREAM_PAIRS=1 ALLOW_BUSY_HOST=1 npm run test:live-stream
+```
+
+`tests/suites/live-stream.spec.mjs` serves both production bundles via `tests/utils/static-server.mjs` under `tests/suites/playwright.config.mjs` (`--project=chromium-prod --workers=1 --retries=0`) and enforces:
+
+- **Strictly separated correctness controls:** Runs (a) queued unmounted writes on row `15000` (`id = 15001`) across alternating Neo and React repetitions plus the React `?adapterMode=stale-node` negative control, and (b) 4-arm delivery-vs-supersession replay (`intact`, `drop-tick-31`, `fold-31-into-32`, `drop-tick-60`) in a separate test block that never contributes to timed metrics.
+- **Alternating fresh browsers & warm-up:** Executes `buildAlternatingOrder(pairs, {warmup})` (default 5 pairs: Neo→React, React→Neo, …), launching a fresh Chromium browser process (`1280×720`, DPR 1) per scheduled arm step with a discarded warm-up burst before reloading onto the pristine baseline for the timed window.
+- **Measured DOM parity & pinned framework provenance:** Measures live DOM `rowHeightPx` (`32px`) and `visibleRows` on both arms, verifies runtime framework versions (`neo.mjs`, `react`, `ag-grid-community`) against locked workspace versions, and writes honest side-by-side receipts (`live-stream-receipt.json`, `live-stream-receipt.md`, and `live-stream-details.json`) under gitignored `test-results/live-stream/` by default (overridable via `LIVE_STREAM_OUTPUT_DIR`).
+
+| Variable | Default | Effect |
+|:---|:---|:---|
+| `LIVE_STREAM_PAIRS` | `5` | Alternating Neo/React pairs (`< 5` marks receipt `NON-PUBLISHABLE`) |
+| `LIVE_STREAM_DURATION_MS` | `10000` | Timed stream + concurrent scroll duration in ms (`< 10000` marks receipt `NON-PUBLISHABLE`) |
+| `LIVE_STREAM_WARMUP` | `1` | Set `0`/`false`/`no` to disable discarded warm-up (marks receipt `NON-PUBLISHABLE`) |
+| `LIVE_STREAM_WARMUP_MS` | `1500` | Discarded warm-up burst duration in ms |
+| `LIVE_STREAM_HZ` | `60` | Stream tick frequency in Hz |
+| `LIVE_STREAM_UPDATES_PER_SEC` | `1000` | Target row updates per second across ticks |
+| `LIVE_STREAM_CONTROL_REPS` | `2` | Alternating repetitions for the queued unmounted writes correctness control |
+| `LIVE_STREAM_MAX_LOAD` | `4` | Pre-run 1-minute host load threshold (publication still enforces `<= Math.min(LIVE_STREAM_MAX_LOAD, 4)`) |
+| `LIVE_STREAM_ALLOW_BUSY_HOST` / `ALLOW_BUSY_HOST` | `0` | Set `1` to run exploratory checks on a busy host (stamps receipt `NON-PUBLISHABLE`) |
+| `LIVE_STREAM_OUTPUT_DIR` | `test-results/live-stream` | Output directory for `live-stream-receipt.{json,md}` and `live-stream-details.json` |
