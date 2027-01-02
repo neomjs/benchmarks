@@ -4,6 +4,38 @@ Alongside the runtime UI latency benchmarks in `neomjs/benchmarks` (`Total Block
 
 ---
 
+## Quick Start: One-Command Containerized Reproduction
+
+External reviewers can reproduce any build or operate benchmark from a fresh clone (no host `npm ci` required) inside a clean-room, non-root Docker container ([`docker/Dockerfile`](./docker/Dockerfile)) with a single command. The container is pinned to `mcr.microsoft.com/playwright:v1.64.1-noble` (matching `package-lock.json`'s `@playwright/test@1.64.1`, shipping Node 26 and preinstalled Chromium) with `@anthropic-ai/claude-code`, `@openai/codex`, and `@google/gemini-cli` preinstalled and running as non-root `ubuntu` (UID 1000). Published benchmark comparison tables are not yet populated in `agent-benchmarks/results` (they land with `#23`–`#25`).
+
+```bash
+# 1. Claude Code — published table configuration (all 3 build arms, 3 runs each)
+ANTHROPIC_API_KEY=... ./scripts/reproduce-agent-benchmark.sh \
+  --harness claude --task build --arm all --model claude-opus-5-5 --runs 3
+
+# 2. Codex CLI — single operate arm (operate-interactive-benchmark)
+OPENAI_API_KEY=... ./scripts/reproduce-agent-benchmark.sh \
+  --harness codex --task operate --arm operate-neo-neural-link --model gpt-5.4 --runs 3
+
+# 3. Gemini CLI — all 4 operate arms (cross-platform Node entrypoint)
+GEMINI_API_KEY=... npm run agent-benchmark:reproduce -- \
+  --harness gemini --task operate --arm all --model gemini-3.1-pro-preview --runs 3
+
+# Preview the exact docker build + run commands without building, creating dirs, or requiring an API key
+./scripts/reproduce-agent-benchmark.sh \
+  --dry-run --harness claude --task build --arm all --model claude-opus-5-5 --runs 3
+```
+
+**Flags:** `--harness claude|claude-code|codex|gemini`, `--task build|operate|<canonical-task-id>`, `--model <id>` (required), `--arm <name|all>` (default: `all`), `--runs <n>` (default: `1`), `--out-dir <host-path>` (must be a new or empty directory; default: `./repro-results/<task>-<timestamp>`), `--image <name>` (default: `neo-agent-benchmarks:local`), `--dry-run` / `--print-command`, `--post-exit-verify`, `--timeout-ms <ms>`, `--help`.
+
+**Container Isolation Guarantees:**
+- **Always-fresh image build:** rebuilds from `agent-benchmarks/docker/Dockerfile` on every run (fast via Docker layer cache) so a `git pull` never executes a stale harness.
+- **Single-key forwarding by name:** passes only `-e ANTHROPIC_API_KEY` (`claude`), `-e OPENAI_API_KEY` (`codex`), or `-e GEMINI_API_KEY` (`gemini`) into `docker run --rm` — never literal secret values in CLI arguments and never foreign provider keys.
+- **New-or-empty output mount & pre-run write check:** mounts only `-v <resolved-out-dir>:/out` and refuses existing non-empty directories (never mounting `$HOME`, `~/.claude`, `~/.codex`, `~/.gemini`, `/etc`, or published `agent-benchmarks/results`). Before starting any agent, `container-run.mjs` verifies `/out` is writable by UID 1000 so Linux ownership mismatches fail immediately with instructions rather than after a paid run.
+- **Verifiable output:** writes per-run `<arm>/run-<k>/manifest.json`, transcripts, comparison reports, and `/out/summary.json`, which you can verify offline with `npm run agent-benchmark:verify -- --dir <out-dir>`.
+
+---
+
 ## 1. The Three Experimental Arms
 
 All three arms receive the **exact same task specification** ([`tasks/grid-100k-multi-window/PROMPT.md`](./tasks/grid-100k-multi-window/PROMPT.md)), the **exact same deterministic 100,000-row dataset generator** ([`tasks/grid-100k-multi-window/data/generateRows.mjs`](./tasks/grid-100k-multi-window/data/generateRows.mjs)), the **exact same "Verify in the running app before you call a change done" discipline**, and are graded by the **exact same arm-agnostic Playwright verification suite** ([`tasks/grid-100k-multi-window/verify.spec.mjs`](./tasks/grid-100k-multi-window/verify.spec.mjs)):
@@ -48,6 +80,9 @@ agent-benchmarks/
 │   ├── operate-neo-dom/
 │   ├── operate-react-dom/
 │   └── operate-angular-dom/
+├── docker/
+│   ├── Dockerfile
+│   └── container-run.mjs
 ├── runner/
 │   └── runAgentBenchmark.mjs
 └── results/
@@ -87,7 +122,7 @@ node ./agent-benchmarks/runner/runAgentBenchmark.mjs \
   --out-dir ./agent-benchmarks/results
 
 # Run all 3 build arms sequentially on Codex CLI inside a disposable Linux container
-# Prerequisite inside the disposable container (e.g. mcr.microsoft.com/playwright:v1.62.1-noble):
+# Prerequisite inside the disposable container (e.g. mcr.microsoft.com/playwright:v1.64.1-noble):
 #   npm install -g @openai/codex
 #   printenv OPENAI_API_KEY | codex login --with-api-key   # or: codex login --device-auth
 # Non-model MCP discovery preflight (verifies A=['ag-mcp'], B=[], C=['neural-link'] + staged NEO_NL_PORT):

@@ -24,4 +24,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:verify-agent-results
+      - run: npm run test:reproduce-wrapper
       - run: npm run agent-benchmark:verify

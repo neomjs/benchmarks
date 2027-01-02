@@ -17,6 +17,8 @@
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
+        "test:reproduce-wrapper"                     : "node --test scripts/test-reproduce-wrapper.mjs",
+        "agent-benchmark:reproduce"                  : "node scripts/reproduce-agent-benchmark.mjs",
         "agent-benchmark:summary"                    : "node scripts/generate-agent-benchmark-summary.mjs agent-benchmarks/results --json agent-benchmarks/results/summary.json",
         "agent-benchmark:verify"                     : "node scripts/verify-agent-results.mjs",
         "benchmark:accurate:all"                     : "node ./scripts/run-benchmarks.mjs --framework=all --suite=all",
