@@ -211,7 +211,7 @@ What each pair runs (in fresh headless Chromium browsers per arm, alternating wh
 Report schema (`big-data-heap/2`) fields:
 - Top-level provenance: `schema`, `status` (`complete` or `inconclusive`), `reason` (populated on partial write if a run throws), `startedAt`, `finishedAt`, `project`, `sampleIntervalMs`, `gitSha`, `libraries` (with `neo` taken from the verified built bundle `engine-provenance.json`), `host`.
 - Per pair (`pairs[]`): `armOrder`, `arms.{neo,react}.passes.{unforced,forcedGc}` (`topology`, `expectedTopology`, raw `checkpoints`, `rawSamples`, recomputed `aggregates`, and `lifecycleControl`), and `comparison.{unforced,forcedGc}` (`allIsolates` vs `pageOnly` per checkpoint and `excludingWorkersReversesRanking`).
-- All aggregates (`maxObservedAllIsolates`, `<= 100 ms` span-filtered `maxObservedFilteredAllIsolates`, `maxObservedPageOnly`, `samplingUncertainty`, `checkpoints`, `replacementDeltas`) are deterministically recomputable from the saved raw observations via `summarizeHeapPass()` in `tests/utils/cdp-heap-helpers.mjs`.
+- All aggregates (`maxObservedAllIsolates`, `<= 100 ms` span-filtered `maxObservedFilteredAllIsolates`, `maxObservedPageOnly`, `samplingUncertainty`, `checkpoints`, `replacementDeltas`) are deterministically recomputable from the saved raw observations via `summarizeHeapPass()` in `tests/utils/big-data-heap-helpers.mjs`.
 
 | Variable / Flag | Default | Effect |
 |:---|:---|:---|
