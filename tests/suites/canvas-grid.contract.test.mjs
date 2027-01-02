@@ -1,5 +1,7 @@
 import assert          from 'node:assert/strict';
 import fs              from 'node:fs';
+import fsp             from 'node:fs/promises';
+import os              from 'node:os';
 import path            from 'node:path';
 import {describe, it}  from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -19,6 +21,18 @@ import {
 } from '../../apps/suites/shared/canvasGrid/sceneRenderer.mjs';
 import {createRendererTelemetry} from '../../apps/suites/shared/canvasGrid/telemetry.mjs';
 import {discoverSuiteInputs}     from '../../apps/suites/react/vite.config.mjs';
+import {
+    collectFrameworkVersions,
+    collectHostMetadata,
+    writeReceipt
+} from '../utils/receipt-writer.mjs';
+import {pairedComparisonSummary} from '../utils/stats.mjs';
+import {
+    buildCanvasGridReceipt,
+    CANVAS_GRID_PUBLICATION_POLICY,
+    checkCanvasGridQuietHost,
+    resolveCanvasGridRunConfig
+} from './canvas-grid-receipt.mjs';
 
 /**
  * @module tests/suites/canvas-grid.contract.test
@@ -159,5 +173,252 @@ describe('canvas-grid shared workspace wiring', () => {
             discovered.canvasGrid,
             path.join(repoRoot, 'apps/suites/react/apps/canvasGrid/index.html')
         );
+    });
+});
+
+/**
+ * @summary Builds synthetic complete paired metrics for a given pair count so receipt publication checks
+ * can be exercised deterministically without launching a browser.
+ * @param {Number} pairs
+ * @returns {Object[]}
+ */
+function createSyntheticCanvasGridMetrics(pairs) {
+    const fpsPairs = Array.from({length: pairs}, (_, idx) => ({
+        neo  : 59.5 - idx * 0.1,
+        react: 41.0 - idx * 0.2
+    }));
+    const scrollPairs = Array.from({length: pairs}, (_, idx) => ({
+        neo  : 310 + idx * 5,
+        react: 520 + idx * 8
+    }));
+
+    return [
+        pairedComparisonSummary(fpsPairs, {
+            plannedPairs : pairs,
+            lowerIsBetter: false,
+            unit         : 'fps',
+            label        : 'Canvas draw FPS'
+        }),
+        pairedComparisonSummary(scrollPairs, {
+            plannedPairs : pairs,
+            lowerIsBetter: true,
+            unit         : 'ms',
+            label        : 'Grid scroll TVS total'
+        })
+    ];
+}
+
+/**
+ * @summary Executes the canvas-grid receipt pipeline (`resolveCanvasGridRunConfig` -> `checkCanvasGridQuietHost`
+ * -> `buildCanvasGridReceipt` -> `writeReceipt`) inside a temporary directory and returns both the parsed JSON
+ * receipt and the rendered Markdown text written to disk.
+ * @param {Object} options
+ * @param {Object} options.env
+ * @param {Number[]} options.loadBefore
+ * @param {Number[]} [options.loadAfter=options.loadBefore]
+ * @returns {Promise<{runConfig: Object, quietCheck: Object, json: Object, markdown: String}>}
+ */
+async function runCanvasGridReceiptPipeline({env, loadBefore, loadAfter = loadBefore}) {
+    const runConfig  = resolveCanvasGridRunConfig(env);
+    const quietCheck = checkCanvasGridQuietHost({runConfig, loadavg: loadBefore});
+    const versions   = collectFrameworkVersions();
+    const host       = collectHostMetadata({
+        browser   : 'Chromium Headless Shell 145.0.0.0',
+        loadBefore,
+        loadAfter,
+        cwd       : repoRoot
+    });
+    const receipt = buildCanvasGridReceipt({
+        pairs           : runConfig.pairs,
+        warmup          : runConfig.warmup,
+        parity          : {neoRowHeightPx: 32, reactRowHeightPx: 32, neoVisibleRows: 20, reactVisibleRows: 20},
+        metrics         : createSyntheticCanvasGridMetrics(runConfig.pairs),
+        host,
+        quietCheck,
+        versions,
+        observedVersions: {
+            neo  : {'neo.mjs': versions.neo['neo.mjs']},
+            react: {
+                react              : versions.react.react,
+                'ag-grid-community': versions.react['ag-grid-community']
+            }
+        }
+    });
+
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'neo-canvas-grid-receipt-'));
+    try {
+        const {jsonPath, mdPath} = writeReceipt(dir, receipt, {basename: 'canvas-grid-receipt'});
+        const json     = JSON.parse(await fsp.readFile(jsonPath, 'utf8'));
+        const markdown = await fsp.readFile(mdPath, 'utf8');
+        return {runConfig, quietCheck, json, markdown};
+    } finally {
+        await fsp.rm(dir, {recursive: true, force: true});
+    }
+}
+
+describe('canvas-grid publication conditions (JSON + Markdown receipts)', () => {
+    it('defines fixed publication conditions (5 pairs, warm-up enabled, maxLoad 4) and parses env overrides', () => {
+        assert.deepEqual(CANVAS_GRID_PUBLICATION_POLICY, {
+            minPairs     : 5,
+            requireWarmup: true,
+            maxLoad      : 4
+        });
+
+        assert.deepEqual(resolveCanvasGridRunConfig({}), {
+            pairs        : 5,
+            warmup       : true,
+            maxLoad      : 4,
+            allowBusyHost: false
+        });
+
+        assert.deepEqual(resolveCanvasGridRunConfig({
+            CANVAS_GRID_PAIRS          : '1',
+            CANVAS_GRID_WARMUP         : '0',
+            CANVAS_GRID_MAX_LOAD       : '10',
+            CANVAS_GRID_ALLOW_BUSY_HOST: '1'
+        }), {
+            pairs        : 1,
+            warmup       : false,
+            maxLoad      : 10,
+            allowBusyHost: true
+        });
+    });
+
+    it('certifies the quiet, warmed 5-pair positive control (pairs=5, warmup=true, load=1, limit=4) in JSON and Markdown', async () => {
+        const {json, markdown} = await runCanvasGridReceiptPipeline({
+            env       : {CANVAS_GRID_PAIRS: '5', CANVAS_GRID_WARMUP: '1', CANVAS_GRID_MAX_LOAD: '4'},
+            loadBefore: [1.0, 1.0, 1.0],
+            loadAfter : [1.0, 1.0, 1.0]
+        });
+
+        assert.equal(json.publishable, true);
+        assert.deepEqual(json.floorFailures, []);
+        assert.deepEqual(json.publicationPolicy, CANVAS_GRID_PUBLICATION_POLICY);
+        assert.doesNotMatch(markdown, /NON-PUBLISHABLE/);
+        assert.match(markdown, /- \*\*Publishable:\*\* yes/);
+        assert.match(markdown, /- \*\*Publication policy:\*\* minPairs=5, requireWarmup=true, maxLoad=4/);
+    });
+
+    it('keeps exploratory 1-pair runs usable while withholding publication in JSON and Markdown (pairs=1, warmup=true, load=1, limit=4)', async () => {
+        const {json, markdown} = await runCanvasGridReceiptPipeline({
+            env       : {CANVAS_GRID_PAIRS: '1', CANVAS_GRID_WARMUP: '1', CANVAS_GRID_MAX_LOAD: '4'},
+            loadBefore: [1.0, 1.0, 1.0],
+            loadAfter : [1.0, 1.0, 1.0]
+        });
+
+        assert.equal(json.pairs, 1);
+        assert.equal(json.publishable, false);
+        assert.ok(json.floorFailures.some(reason => /pairs=1 < minPairs=5/.test(reason)));
+        assert.match(markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(markdown, /pairs=1 < minPairs=5/);
+        assert.match(markdown, /- \*\*Publishable:\*\* no \(.*pairs=1 < minPairs=5/);
+    });
+
+    it('keeps no-warmup runs usable while withholding publication in JSON and Markdown (pairs=5, warmup=false, load=1, limit=4)', async () => {
+        const {json, markdown} = await runCanvasGridReceiptPipeline({
+            env       : {CANVAS_GRID_PAIRS: '5', CANVAS_GRID_WARMUP: '0', CANVAS_GRID_MAX_LOAD: '4'},
+            loadBefore: [1.0, 1.0, 1.0],
+            loadAfter : [1.0, 1.0, 1.0]
+        });
+
+        assert.equal(json.warmup, false);
+        assert.equal(json.publishable, false);
+        assert.ok(json.floorFailures.some(reason => /warm-up disabled/i.test(reason)));
+        assert.match(markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(markdown, /warm-up disabled/i);
+        assert.match(markdown, /- \*\*Publishable:\*\* no \(.*warm-up disabled/i);
+    });
+
+    it('withholds publication on load 8 with limit 4 (refuses by default; exploratory allowBusyHost marks JSON and Markdown non-publishable)', async () => {
+        const strictConfig = resolveCanvasGridRunConfig({
+            CANVAS_GRID_PAIRS   : '5',
+            CANVAS_GRID_WARMUP  : '1',
+            CANVAS_GRID_MAX_LOAD: '4'
+        });
+        assert.throws(
+            () => checkCanvasGridQuietHost({runConfig: strictConfig, loadavg: [8.0, 7.0, 6.0]}),
+            /maxLoad=4/
+        );
+
+        const {json, markdown} = await runCanvasGridReceiptPipeline({
+            env       : {
+                CANVAS_GRID_PAIRS          : '5',
+                CANVAS_GRID_WARMUP         : '1',
+                CANVAS_GRID_MAX_LOAD       : '4',
+                CANVAS_GRID_ALLOW_BUSY_HOST: '1'
+            },
+            loadBefore: [8.0, 7.0, 6.0],
+            loadAfter : [8.0, 7.0, 6.0]
+        });
+
+        assert.equal(json.publishable, false);
+        assert.ok(json.floorFailures.some(reason => /host busy before run.*8\.00.*maxLoad=4/.test(reason)));
+        assert.ok(json.floorFailures.some(reason => /host busy after run.*8\.00.*maxLoad=4/.test(reason)));
+        assert.match(markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(markdown, /host busy before run.*8\.00.*maxLoad=4/);
+        assert.match(markdown, /- \*\*Publishable:\*\* no \(.*maxLoad=4/);
+    });
+
+    it('keeps raised-limit exploratory runs usable while withholding publication for load 8 with limit 10 in JSON and Markdown', async () => {
+        const {quietCheck, json, markdown} = await runCanvasGridReceiptPipeline({
+            env       : {CANVAS_GRID_PAIRS: '5', CANVAS_GRID_WARMUP: '1', CANVAS_GRID_MAX_LOAD: '10'},
+            loadBefore: [8.0, 7.0, 6.0],
+            loadAfter : [8.0, 7.0, 6.0]
+        });
+
+        // Pre-run guard accepted the exploratory run without CANVAS_GRID_ALLOW_BUSY_HOST
+        assert.equal(quietCheck.maxLoad, 10);
+        assert.equal(quietCheck.quiet, true);
+
+        // Publication gate still enforces fixed protocol ceiling maxLoad=4
+        assert.equal(json.publishable, false);
+        assert.ok(json.floorFailures.some(reason => /host busy before run.*8\.00.*publication maxLoad=4 \(requested maxLoad=10\)/.test(reason)));
+        assert.ok(json.floorFailures.some(reason => /host busy after run.*8\.00.*publication maxLoad=4 \(requested maxLoad=10\)/.test(reason)));
+        assert.match(markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(markdown, /publication maxLoad=4 \(requested maxLoad=10\)/);
+        assert.match(markdown, /- \*\*Publishable:\*\* no \(.*publication maxLoad=4 \(requested maxLoad=10\)/);
+    });
+
+    it('preserves stricter host limits (pairs=5, warmup=true, load=3, limit=2) in pre-run refusal, JSON, and Markdown', async () => {
+        const strictConfig = resolveCanvasGridRunConfig({
+            CANVAS_GRID_PAIRS   : '5',
+            CANVAS_GRID_WARMUP  : '1',
+            CANVAS_GRID_MAX_LOAD: '2'
+        });
+        assert.throws(
+            () => checkCanvasGridQuietHost({runConfig: strictConfig, loadavg: [3.0, 2.5, 2.0]}),
+            /maxLoad=2/
+        );
+
+        // Exploratory allowBusyHost under stricter limit=2 still withholds publication
+        const preRunBusy = await runCanvasGridReceiptPipeline({
+            env       : {
+                CANVAS_GRID_PAIRS          : '5',
+                CANVAS_GRID_WARMUP         : '1',
+                CANVAS_GRID_MAX_LOAD       : '2',
+                CANVAS_GRID_ALLOW_BUSY_HOST: '1'
+            },
+            loadBefore: [3.0, 2.5, 2.0],
+            loadAfter : [3.0, 2.5, 2.0]
+        });
+
+        assert.equal(preRunBusy.json.publishable, false);
+        assert.ok(preRunBusy.json.floorFailures.some(reason => /host busy before run.*3\.00.*maxLoad=2/.test(reason)));
+        assert.ok(preRunBusy.json.floorFailures.some(reason => /host busy after run.*3\.00.*maxLoad=2/.test(reason)));
+        assert.match(preRunBusy.markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(preRunBusy.markdown, /maxLoad=2/);
+        assert.match(preRunBusy.markdown, /- \*\*Publishable:\*\* no \(.*maxLoad=2/);
+
+        // Quiet start (load=1 <= 2) followed by post-run spike (load=3 > 2, even though 3 <= 4) still withholds publication
+        const postRunSpike = await runCanvasGridReceiptPipeline({
+            env       : {CANVAS_GRID_PAIRS: '5', CANVAS_GRID_WARMUP: '1', CANVAS_GRID_MAX_LOAD: '2'},
+            loadBefore: [1.0, 1.0, 1.0],
+            loadAfter : [3.0, 2.5, 2.0]
+        });
+
+        assert.equal(postRunSpike.json.publishable, false);
+        assert.ok(postRunSpike.json.floorFailures.some(reason => /host busy after run.*3\.00.*maxLoad=2/.test(reason)));
+        assert.match(postRunSpike.markdown, /> \*\*NON-PUBLISHABLE\*\*/);
+        assert.match(postRunSpike.markdown, /host busy after run.*3\.00.*maxLoad=2/);
     });
 });

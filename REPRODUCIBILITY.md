@@ -245,7 +245,7 @@ Publishable paired contention benchmark (5 alternating pairs, fresh Chromium bro
 npm run test:canvas-grid
 ```
 
-Exploratory or smoke overrides (never publishable if `CANVAS_GRID_ALLOW_BUSY_HOST=1` runs on a busy host):
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the canvas comparison's publication conditions (at least 5 complete pairs, warm-up enabled, and 1-minute host load average `<= 4` as well as within any stricter `CANVAS_GRID_MAX_LOAD`) are not met:
 
 ```bash
 CANVAS_GRID_PAIRS=1 CANVAS_GRID_ALLOW_BUSY_HOST=1 npm run test:canvas-grid

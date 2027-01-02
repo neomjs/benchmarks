@@ -632,6 +632,70 @@ describe('tests/utils/receipt-writer.mjs', () => {
         assert.match(busyMd, /NON-PUBLISHABLE/);
         assert.match(busyMd, /7\.50 \/ 6\.20 \/ 5\.10/);
     });
+
+    it('keeps buildReceipt reusable across suites without hardcoding canvas-grid policy, and enforces optional publicationPolicy', () => {
+        const versions = collectFrameworkVersions();
+        const threePairMetric = [
+            pairedComparisonSummary([
+                {neo: 10, react: 20},
+                {neo: 11, react: 21},
+                {neo: 12, react: 22}
+            ], {
+                plannedPairs : 3,
+                lowerIsBetter: true,
+                unit         : 'ms',
+                label        : 'Throughput'
+            })
+        ];
+        const parity = {rowHeightPx: 32, neoVisibleRows: 24, reactVisibleRows: 24};
+        const hostAtLoad5 = collectHostMetadata({
+            browser   : 'Chromium Headless Shell 145.0.0.0',
+            loadBefore: [5.0, 4.5, 4.0],
+            loadAfter : [5.0, 4.5, 4.0],
+            cwd       : repoRoot
+        });
+
+        // Without publicationPolicy, another suite may publish 3 pairs, warmup=false, and custom maxLoad=6
+        const customSuiteReceipt = buildReceipt({
+            suite     : 'custom-suite',
+            pairs     : 3,
+            warmup    : false,
+            parity,
+            metrics   : threePairMetric,
+            host      : hostAtLoad5,
+            quietCheck: assertQuietHost({maxLoad: 6, loadavg: [5.0, 4.5, 4.0]}),
+            versions
+        });
+        assert.equal(customSuiteReceipt.publishable, true);
+        assert.deepEqual(customSuiteReceipt.floorFailures, []);
+        assert.equal(customSuiteReceipt.publicationPolicy, undefined);
+
+        // With an explicit publicationPolicy, buildReceipt enforces its floor independently of requested run settings
+        const policyBlockedReceipt = buildReceipt({
+            suite            : 'custom-suite',
+            pairs            : 3,
+            warmup           : false,
+            parity,
+            metrics          : threePairMetric,
+            host             : hostAtLoad5,
+            quietCheck       : assertQuietHost({maxLoad: 6, loadavg: [5.0, 4.5, 4.0]}),
+            versions,
+            publicationPolicy: {minPairs: 5, requireWarmup: true, maxLoad: 4}
+        });
+        assert.equal(policyBlockedReceipt.publishable, false);
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /pairs=3 < minPairs=5/.test(f)));
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /warm-up disabled/i.test(f)));
+        assert.ok(policyBlockedReceipt.floorFailures.some(f => /publication maxLoad=4 \(requested maxLoad=6\)/.test(f)));
+        const policyBlockedMd = formatReceiptMarkdown(policyBlockedReceipt);
+        assert.match(policyBlockedMd, /NON-PUBLISHABLE/);
+        assert.match(policyBlockedMd, /- \*\*Publication policy:\*\* minPairs=5, requireWarmup=true, maxLoad=4/);
+
+        // Invalid publicationPolicy values throw clear errors
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: []}), TypeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {minPairs: 0}}), RangeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {requireWarmup: 'yes'}}), TypeError);
+        assert.throws(() => buildReceipt({suite: 'x', publicationPolicy: {maxLoad: 0}}), RangeError);
+    });
 });
 
 describe('playwright.config.mjs testIgnore isolation', () => {

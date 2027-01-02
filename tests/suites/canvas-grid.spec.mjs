@@ -20,11 +20,8 @@ import {
 import {SCENE_CONTRACT} from '../../apps/suites/shared/canvasGrid/sceneRenderer.mjs';
 import {
     assertMatchingFrameworkVersions,
-    assertQuietHost,
-    buildReceipt,
     collectFrameworkVersions,
     collectHostMetadata,
-    DEFAULT_MAX_LOAD,
     writeReceipt
 } from '../utils/receipt-writer.mjs';
 import {createStaticServer} from '../utils/static-server.mjs';
@@ -33,6 +30,12 @@ import {
     pairedComparisonSummary,
     summarizeSamples
 } from '../utils/stats.mjs';
+import {
+    buildCanvasGridReceipt,
+    CANVAS_GRID_PUBLICATION_POLICY,
+    checkCanvasGridQuietHost,
+    resolveCanvasGridRunConfig
+} from './canvas-grid-receipt.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
@@ -59,53 +62,6 @@ const VISIBILITY_INTERVAL_MS = 65;
 const round2 = value => (typeof value === 'number' && Number.isFinite(value)
     ? Math.round(value * 100) / 100
     : null);
-
-/**
- * @summary Parses a positive integer environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
- */
-function parsePositiveIntEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        throw new RangeError(`${name} must be a positive integer, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
- * @summary Parses a positive finite numeric environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
- */
-function parsePositiveNumberEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new RangeError(`${name} must be a positive finite number, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
- * @summary Resolves paired run parameters from environment overrides using floor-compliant defaults.
- * @returns {{pairs: Number, warmup: Boolean, maxLoad: Number, allowBusyHost: Boolean}}
- */
-function resolveRunConfig() {
-    const pairs         = parsePositiveIntEnv(process.env.CANVAS_GRID_PAIRS, 5, 'CANVAS_GRID_PAIRS');
-    const warmupRaw     = process.env.CANVAS_GRID_WARMUP?.trim().toLowerCase();
-    const warmup        = warmupRaw === undefined || warmupRaw === '' ? true : !['0', 'false', 'no'].includes(warmupRaw);
-    const maxLoad       = parsePositiveNumberEnv(process.env.CANVAS_GRID_MAX_LOAD, DEFAULT_MAX_LOAD, 'CANVAS_GRID_MAX_LOAD');
-    const busyRaw       = process.env.CANVAS_GRID_ALLOW_BUSY_HOST?.trim().toLowerCase();
-    const allowBusyHost = busyRaw === '1' || busyRaw === 'true' || busyRaw === 'yes';
-
-    return {pairs, warmup, maxLoad, allowBusyHost};
-}
 
 /**
  * @summary Precomputes the exact deterministic scroll hops and filter targets from the shared dataset contract.
@@ -877,17 +833,18 @@ async function executeFreshBrowserArm({
 test.describe.serial('Concurrent OffscreenCanvas + 100k Grid contention benchmark (shared floor)', () => {
     const workload                = buildDeterministicWorkload();
     const expectedDatasetContract = getDatasetContractSummary();
-    const runConfig               = resolveRunConfig();
+    const runConfig               = resolveCanvasGridRunConfig();
 
     let neoServer;
     let reactServer;
     const detailsPath = path.join(OUTPUT_DIR, 'canvas-grid-details.json');
     const details     = {
-        schema          : 1,
-        suite           : 'canvas-grid',
-        generatedAt     : null,
+        schema           : 1,
+        suite            : 'canvas-grid',
+        generatedAt      : null,
         runConfig,
-        contract        : {
+        publicationPolicy: CANVAS_GRID_PUBLICATION_POLICY,
+        contract         : {
             dataset: expectedDatasetContract,
             scene  : SCENE_CONTRACT
         },
@@ -921,10 +878,9 @@ test.describe.serial('Concurrent OffscreenCanvas + 100k Grid contention benchmar
         test.setTimeout(Math.max(180000, runConfig.pairs * 60000));
 
         const loadBefore = os.loadavg();
-        const quietCheck = assertQuietHost({
-            maxLoad      : runConfig.maxLoad,
-            allowBusyHost: runConfig.allowBusyHost,
-            loadavg      : loadBefore
+        const quietCheck = checkCanvasGridQuietHost({
+            runConfig,
+            loadavg: loadBefore
         });
         const versions   = collectFrameworkVersions();
         const schedule   = buildAlternatingOrder(runConfig.pairs, {warmup: runConfig.warmup});
@@ -1073,8 +1029,7 @@ test.describe.serial('Concurrent OffscreenCanvas + 100k Grid contention benchmar
             cwd       : repoRoot
         });
 
-        const receipt = buildReceipt({
-            suite           : 'canvas-grid',
+        const receipt = buildCanvasGridReceipt({
             pairs           : runConfig.pairs,
             warmup          : runConfig.warmup,
             parity,
@@ -1096,7 +1051,8 @@ test.describe.serial('Concurrent OffscreenCanvas + 100k Grid contention benchmar
 
         console.log(
             `[CanvasGrid] Receipt written: ${receiptFiles.jsonPath} & ${receiptFiles.mdPath} ` +
-            `(publishable=${receipt.publishable}, neoWins=${receipt.summary.neoWins.length}, reactWins=${receipt.summary.reactWins.length}, ties=${receipt.summary.ties.length})`
+            `(publishable=${receipt.publishable}, neoWins=${receipt.summary.neoWins.length}, reactWins=${receipt.summary.reactWins.length}, ties=${receipt.summary.ties.length}` +
+            `${receipt.floorFailures.length > 0 ? `, floorFailures=${JSON.stringify(receipt.floorFailures)}` : ''})`
         );
     });
 
