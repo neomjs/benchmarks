@@ -575,6 +575,8 @@ test.describe('Hop trace contracts (#27)', () => {
         expect(scripts['benchmark:trace:neo-scroll']).toContain('NEO_TRACE=1 ');
         expect(scripts['benchmark:trace:neo-scroll']).toContain('tests/neo-big-data-trace.spec.mjs');
         expect(scripts['benchmark:first-readable:narrow']).toContain('run-first-readable-narrow.mjs');
+        expect(scripts['test:first-readable-helpers']).toContain('scripts/test-first-readable-row-helpers.mjs');
+        expect(ignored('tests/utils/shared-floor.test.mjs')).toBe(true);
 
         // Default scroll benchmarks collect no screenshots or screencast capture
         for (const specFile of ['tests/neo-big-data.spec.mjs', 'tests/react-big-data.spec.mjs']) {
@@ -582,11 +584,16 @@ test.describe('Hop trace contracts (#27)', () => {
             expect(src).not.toMatch(/startScreencast|captureScreenshot|\.screenshot\(/);
         }
 
-        // First-readable verdict discipline refuses to award a winner on overlap, skip, or unsupported metric
+        // First-readable verdict discipline refuses to award a winner on overlap, skip, missing attempt, or unsupported metric
         const validA = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 250, fcpMs: 120, firstDomRowMs: 230, uncertaintyIntervalMs: {lowerMs: 230, upperMs: 255}};
         const overlapB = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 260, fcpMs: 130, firstDomRowMs: 240, uncertaintyIntervalMs: {lowerMs: 240, upperMs: 265}};
+        const fastB = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 150, fcpMs: 90, firstDomRowMs: 130, uncertaintyIntervalMs: {lowerMs: 130, upperMs: 155}};
         expect(evaluateArmComparisonVerdict([validA], [overlapB]).verdict).toBe('inconclusive');
         expect(evaluateArmComparisonVerdict([{...validA, skippedFrame: true}], [{...overlapB, uncertaintyIntervalMs: {lowerMs: 400, upperMs: 420}}]).verdict).toBe('inconclusive');
+        const incompleteVerdict = evaluateArmComparisonVerdict([validA, validA], [fastB], 'neo', 'react', {plannedAttemptsPerArm: 2});
+        expect(incompleteVerdict.verdict).toBe('inconclusive');
+        expect(incompleteVerdict.winner).toBeNull();
+        expect(incompleteVerdict.reasons).toContain('missing-attempts:react');
         expect(validateProductionBuild('neo', {pathname: '/apps/bigdata/', neoEnvironment: 'development', appWorkerUrl: '/src/worker/App.mjs', engineProvenance: null}).valid).toBe(false);
         expect(validateProductionBuild('react', {scripts: ['/@vite/client', '/src/main.jsx'], workerUrl: '/src/data.worker.js'}).valid).toBe(false);
     });

@@ -35,9 +35,11 @@ const prodBaseURL = isReact ? 'http://localhost:4173' : `${neoOrigin}/dist/produ
 export default defineConfig({
   testDir: './tests',
   /* Standalone suite specs under tests/suites/** manage their own build/server lifecycle;
+   * Node unit tests (*.test.mjs) run via `node --test`, not Playwright;
    * opt-in diagnostics stay inactive in default benchmark runs: NEO_TRACE=1 for hop trace, NEO_FIRST_READABLE=1 for narrow-screen startup. */
   testIgnore: [
     /(?:^|[\\/])tests[\\/]suites[\\/]/,
+    /\.test\.mjs$/,
     ...(process.env.NEO_TRACE === '1' ? [] : [/neo-big-data-trace\.spec\.mjs/]),
     ...(process.env.NEO_FIRST_READABLE === '1' ? [] : [/narrow-screen-first-readable-row\.spec\.mjs/])
   ],

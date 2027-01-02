@@ -853,21 +853,41 @@ export function findFirstReadableFrame({
 }
 
 /**
- * @summary Compares two arms (`neo` vs `react`) at a viewport width with strict non-overlap, no-skip, and metric-support winner discipline.
+ * @summary Compares two arms (`neo` vs `react`) at a viewport width with strict non-overlap, no-skip, complete-set, and metric-support winner discipline.
  * @param {Object[]} armAAttempts
  * @param {Object[]} armBAttempts
  * @param {string} [armAName='neo']
  * @param {string} [armBName='react']
+ * @param {Object} [options]
+ * @param {number|null} [options.plannedAttemptsPerArm=null]
  * @returns {Object}
  */
-export function evaluateArmComparisonVerdict(armAAttempts, armBAttempts, armAName = 'neo', armBName = 'react') {
-    const reasons = [];
+export function evaluateArmComparisonVerdict(armAAttempts, armBAttempts, armAName = 'neo', armBName = 'react', options = {}) {
+    const rawPlanned = options?.plannedAttemptsPerArm;
+    if (rawPlanned !== undefined && rawPlanned !== null && (!Number.isSafeInteger(rawPlanned) || rawPlanned < 1)) {
+        throw new Error(`plannedAttemptsPerArm must be a positive integer, got ${rawPlanned}`);
+    }
 
-    const summarizeArm = (attempts, name) => {
-        const list = Array.isArray(attempts) ? attempts : [];
-        if (list.length === 0) {
+    const listA           = Array.isArray(armAAttempts) ? armAAttempts : [],
+          listB           = Array.isArray(armBAttempts) ? armBAttempts : [],
+          plannedAttempts = rawPlanned ?? Math.max(listA.length, listB.length, 1),
+          reasons         = [];
+
+    const summarizeArm = (list, name) => {
+        if (list.length < plannedAttempts) {
             reasons.push(`missing-attempts:${name}`);
-            return {name, count: 0, validCount: 0, medianFirstReadableMs: null, conservativeIntervalMs: null, fcpMedianMs: null, domRowMedianMs: null};
+        }
+        if (list.length === 0) {
+            return {
+                name,
+                plannedCount          : plannedAttempts,
+                count                 : 0,
+                validCount            : 0,
+                medianFirstReadableMs : null,
+                conservativeIntervalMs: null,
+                fcpMedianMs           : null,
+                domRowMedianMs        : null
+            };
         }
 
         const invalid = list.filter(a =>
@@ -894,19 +914,20 @@ export function evaluateArmComparisonVerdict(armAAttempts, armBAttempts, armANam
 
         return {
             name,
-            count                : list.length,
-            validCount           : list.length - invalid.length,
-            medianFirstReadableMs: median(firstReadableValues),
-            fcpMedianMs          : median(fcpValues),
-            domRowMedianMs       : median(domValues),
+            plannedCount          : plannedAttempts,
+            count                 : list.length,
+            validCount            : list.length - invalid.length,
+            medianFirstReadableMs : median(firstReadableValues),
+            fcpMedianMs           : median(fcpValues),
+            domRowMedianMs        : median(domValues),
             conservativeIntervalMs: (lowers.length === list.length && uppers.length === list.length)
                 ? {lowerMs: round3(Math.min(...lowers)), upperMs: round3(Math.max(...uppers))}
                 : null
         };
     };
 
-    const summaryA = summarizeArm(armAAttempts, armAName),
-          summaryB = summarizeArm(armBAttempts, armBName),
+    const summaryA = summarizeArm(listA, armAName),
+          summaryB = summarizeArm(listB, armBName),
           uniqueReasons = [...new Set(reasons)];
 
     if (uniqueReasons.length > 0 || !summaryA.conservativeIntervalMs || !summaryB.conservativeIntervalMs) {
@@ -946,6 +967,72 @@ export function evaluateArmComparisonVerdict(armAAttempts, armBAttempts, armANam
         reasons   : ['disjoint-conservative-uncertainty-intervals-on-emulated-sampled-frames'],
         arms      : {[armAName]: summaryA, [armBName]: summaryB},
         caveats   : METHODOLOGY_CAVEATS
+    };
+}
+
+/**
+ * @summary Builds a structured failed attempt record when a cold-navigation attempt throws before completing so no attempt is silently dropped from the arm report.
+ * @param {Object} params
+ * @returns {Object}
+ */
+export function buildFailedAttemptRecord({
+    attemptTag,
+    arm,
+    pair,
+    armOrder,
+    widthOrderIndex,
+    captureMode,
+    viewport,
+    deviceScaleFactor,
+    error,
+    startedAt = new Date().toISOString()
+}) {
+    const message = error instanceof Error ? error.message : String(error ?? 'unknown-attempt-error');
+    return {
+        attemptTag,
+        arm,
+        pair,
+        armOrder,
+        widthOrderIndex,
+        startedAt,
+        finishedAt   : new Date().toISOString(),
+        captureMode,
+        viewport,
+        deviceScaleFactor,
+        error        : message,
+        provenance   : {buildValid: false, buildReasons: [`attempt-error:${message}`]},
+        visibility   : {valid: false, reasons: [`attempt-error:${message}`]},
+        sourceRecord : {found: false, key: null, firstname: null},
+        domObservation: {text: ''},
+        observations : {
+            fcpMs                      : null,
+            fpMs                       : null,
+            firstDomRowMs              : null,
+            firstDomRowText            : null,
+            firstDomRowSourceKey       : null,
+            precedingNonmatchingFrameMs: null,
+            firstReadableFrameMs       : null,
+            matchBracketMs             : null,
+            uncertaintyIntervalMs      : null,
+            settledConfirmationMs      : null,
+            fcpToFirstReadableMs       : null,
+            domToFirstReadableMs       : null
+        },
+        readability  : captureMode === 'screencast-png' ? {
+            supported     : false,
+            readable      : false,
+            skippedFrame  : true,
+            skippedReasons: [`attempt-error:${message}`],
+            frameCount    : 0,
+            firstMatchIndex       : -1,
+            precedingNonmatchIndex: -1
+        } : {
+            supported: false,
+            readable : null,
+            note     : `Capture-disabled control failed: ${message}`
+        },
+        evidencePaths: null,
+        pageErrors   : [message.slice(0, 300)]
     };
 }
 
@@ -1147,11 +1234,11 @@ export const installFirstReadableProbesInBrowser = (arm) => {
 };
 
 /**
- * @summary Reads settled row 0 DOM content, bounding rects, existing DOM-check status, paint timings, visibility, and build provenance.
+ * @summary Reads settled row 0 DOM content, bounding rects, existing DOM-check status, paint timings, visibility, and browser-side build metadata.
  * @param {'neo'|'react'} arm
- * @returns {Promise<Object>}
+ * @returns {Object}
  */
-export const collectSettledDomObservationInBrowser = async (arm) => {
+export const collectSettledDomObservationInBrowser = (arm) => {
     const probe        = window.__firstReadableProbe || null,
           rowSelector  = arm === 'neo' ? '.neo-grid-row[data-row-id="0"]' : '.ag-row[row-index="0"]',
           cellSelector = arm === 'neo' ? '.neo-grid-cell[data-field="firstname"]' : '.ag-cell[col-id="firstname"]',
@@ -1206,34 +1293,10 @@ export const collectSettledDomObservationInBrowser = async (arm) => {
     const paintEntries = performance.getEntriesByType('paint'),
           fcpEntry     = paintEntries.find(e => e.name === 'first-contentful-paint'),
           fpEntry      = paintEntries.find(e => e.name === 'first-paint'),
-          navEntry     = performance.getEntriesByType('navigation')[0] || null;
-
-    let engineProvenance = null;
-    if (arm === 'neo') {
-        const isDistProd = location.pathname.includes('/dist/production/'),
-              candidates = isDistProd
-                  ? ['../../resources/engine-provenance.json', '/dist/production/resources/engine-provenance.json']
-                  : ['/resources/engine-provenance.json', 'resources/engine-provenance.json'];
-        for (const candidate of candidates) {
-            try {
-                const res = await fetch(candidate, {cache: 'no-store'});
-                if (res.ok) {
-                    engineProvenance = await res.json();
-                    break;
-                }
-            } catch {}
-        }
-    }
-
-    const scripts = Array.from(document.querySelectorAll('script[src]')).map(s => s.getAttribute('src'));
+          scripts      = Array.from(document.querySelectorAll('script[src]')).map(s => s.getAttribute('src'));
 
     return {
-        href                  : location.href,
-        pathname              : location.pathname,
-        title                 : document.title,
         timeOrigin            : performance.timeOrigin,
-        nowMs                 : Math.round(performance.now() * 1000) / 1000,
-        devicePixelRatio      : window.devicePixelRatio,
         viewport              : viewportRect,
         ariaRowCount          : grid?.getAttribute('aria-rowcount') ?? null,
         ariaColCount          : grid?.getAttribute('aria-colcount') ?? null,
@@ -1242,12 +1305,6 @@ export const collectSettledDomObservationInBrowser = async (arm) => {
         firstDomRowMs         : probe?.firstDomRowMs ?? null,
         firstDomRowText       : probe?.firstDomRowText ?? null,
         firstDomRowSourceKey  : probe?.firstDomRowSourceKey ?? null,
-        navigationTiming      : navEntry ? {
-            responseStartMs     : Math.round(navEntry.responseStart * 1000) / 1000,
-            domContentLoadedMs  : Math.round(navEntry.domContentLoadedEventEnd * 1000) / 1000,
-            loadEventEndMs      : Math.round(navEntry.loadEventEnd * 1000) / 1000,
-            transferSize        : navEntry.transferSize ?? null
-        } : null,
         visibility            : {
             initialState: probe?.initialVisibilityState ?? document.visibilityState,
             currentState: document.visibilityState,
@@ -1266,25 +1323,20 @@ export const collectSettledDomObservationInBrowser = async (arm) => {
         },
         bounds                : {
             cellRect,
-            textRect,
-            gridViewRect,
-            viewportRect
+            textRect
         },
         provenance            : arm === 'neo' ? {
-            pathname        : location.pathname,
-            neoEnvironment  : window.Neo?.config?.environment ?? null,
-            useVdomWorker   : Boolean(window.Neo?.config?.useVdomWorker),
-            hasVdomWorker   : Boolean(window.Neo?.worker?.Manager?.getWorker?.('vdom') || window.Neo?.worker?.Manager?.workers?.vdom?.worker),
-            buildId         : window.Neo?.config?.buildId ?? null,
-            mainPath        : window.Neo?.config?.mainPath ?? null,
-            workerBasePath  : window.Neo?.config?.workerBasePath ?? null,
-            engineProvenance,
+            pathname      : location.pathname,
+            neoEnvironment: window.Neo?.config?.environment ?? null,
+            buildId       : window.Neo?.config?.buildId ?? null,
+            mainPath      : window.Neo?.config?.mainPath ?? null,
+            workerBasePath: window.Neo?.config?.workerBasePath ?? null,
             scripts
         } : {
-            pathname     : location.pathname,
-            origin       : location.origin,
+            pathname : location.pathname,
+            origin   : location.origin,
             scripts,
-            workerUrl    : probe?.workerUrl ?? null
+            workerUrl: probe?.workerUrl ?? null
         },
         workerRecord0         : probe?.workerRecord0 ?? null
     };

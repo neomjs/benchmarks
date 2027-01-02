@@ -62,20 +62,35 @@ export function summarizeCaptureOverhead(attempts) {
 }
 
 /**
+ * @summary Removes any stale arm report file from a reused output directory before launching a fresh arm subprocess.
+ * @param {string} outDir
+ * @param {number} pair
+ * @param {'neo'|'react'} arm
+ * @returns {string}
+ */
+export function prepareArmOutputFile(outDir, pair, arm) {
+    const armJsonPath = path.join(outDir, `arm-p${pair}-${arm}.json`);
+    fs.rmSync(armJsonPath, {force: true});
+    return armJsonPath;
+}
+
+/**
  * @summary Runs one fresh Playwright subprocess for a single arm (`neo` or `react`) under `chromium-prod`, `--workers=1`, `--retries=0`.
  * @param {Object} options
  * @returns {Object}
  */
 function runArmSubprocess({arm, pair, armOrder, widths, outDir, runControls, dpr}) {
-    const startedAt  = new Date().toISOString(),
-          loadBefore = os.loadavg(),
-          logDir     = path.join(outDir, 'logs'),
-          pwOutDir   = path.join(outDir, 'playwright', `p${pair}-${arm}`),
-          jsonFile   = path.join(logDir, `playwright-p${pair}-${arm}.json`),
-          logFile    = path.join(logDir, `p${pair}-${arm}.log`);
+    const startedAt   = new Date().toISOString(),
+          loadBefore  = os.loadavg(),
+          logDir      = path.join(outDir, 'logs'),
+          pwOutDir    = path.join(outDir, 'playwright', `p${pair}-${arm}`),
+          jsonFile    = path.join(logDir, `playwright-p${pair}-${arm}.json`),
+          logFile     = path.join(logDir, `p${pair}-${arm}.log`),
+          armJsonPath = prepareArmOutputFile(outDir, pair, arm);
 
     fs.mkdirSync(logDir, {recursive: true});
     fs.mkdirSync(pwOutDir, {recursive: true});
+    fs.rmSync(jsonFile, {force: true});
 
     // Free server ports between arms so every subprocess starts a fresh server cleanly
     ensurePortsFree(arm === 'neo' ? [neoPort] : [4173, 5174]);
@@ -118,8 +133,7 @@ function runArmSubprocess({arm, pair, armOrder, widths, outDir, runControls, dpr
     fs.writeFileSync(logFile, combinedLog);
     process.stdout.write(combinedLog);
 
-    const armJsonPath = path.join(outDir, `arm-p${pair}-${arm}.json`),
-          armReport   = fs.existsSync(armJsonPath) ? JSON.parse(fs.readFileSync(armJsonPath, 'utf8')) : null;
+    const armReport = fs.existsSync(armJsonPath) ? JSON.parse(fs.readFileSync(armJsonPath, 'utf8')) : null;
 
     return {
         pair,
@@ -241,7 +255,7 @@ export async function main(argv = process.argv.slice(2)) {
     const comparisonsByWidth = {};
     for (const vp of baseWidths) {
         const neoScored   = allAttempts
-                  .filter(a => a.arm === 'neo' && a.viewport.label === vp.label && a.captureMode === 'screencast-png')
+                  .filter(a => a.arm === 'neo' && a.viewport?.label === vp.label && a.captureMode === 'screencast-png')
                   .map(a => ({
                       supported            : a.readability?.supported,
                       readable             : a.readability?.readable,
@@ -252,7 +266,7 @@ export async function main(argv = process.argv.slice(2)) {
                       uncertaintyIntervalMs: a.observations?.uncertaintyIntervalMs
                   })),
               reactScored = allAttempts
-                  .filter(a => a.arm === 'react' && a.viewport.label === vp.label && a.captureMode === 'screencast-png')
+                  .filter(a => a.arm === 'react' && a.viewport?.label === vp.label && a.captureMode === 'screencast-png')
                   .map(a => ({
                       supported            : a.readability?.supported,
                       readable             : a.readability?.readable,
@@ -263,7 +277,13 @@ export async function main(argv = process.argv.slice(2)) {
                       uncertaintyIntervalMs: a.observations?.uncertaintyIntervalMs
                   }));
 
-        comparisonsByWidth[vp.label] = evaluateArmComparisonVerdict(neoScored, reactScored, 'neo', 'react');
+        comparisonsByWidth[vp.label] = evaluateArmComparisonVerdict(
+            neoScored,
+            reactScored,
+            'neo',
+            'react',
+            {plannedAttemptsPerArm: pairs}
+        );
     }
 
     const captureOverhead = summarizeCaptureOverhead(allAttempts),

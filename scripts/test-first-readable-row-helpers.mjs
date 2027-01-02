@@ -1,7 +1,11 @@
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
     analyzeCropContrast,
+    buildFailedAttemptRecord,
     calibrateMonotonicOrigin,
     compareCrops,
     cropRgba,
@@ -13,7 +17,8 @@ import {
     parseViewportSpec,
     upscaleNearestRgba,
     validateProductionBuild
-} from './first-readable-row-helpers.mjs';
+} from '../tests/utils/first-readable-row-helpers.mjs';
+import {prepareArmOutputFile} from './run-first-readable-narrow.mjs';
 
 /**
  * @summary Renders a deterministic synthetic dark-theme cell image with crisp glyph-like pixel strokes for a label.
@@ -69,7 +74,7 @@ function makeSyntheticImage(width, height, {
     return {width, height, rgba};
 }
 
-describe('first-readable-row-helpers (#59)', () => {
+describe('first-readable-row-helpers', () => {
     it('round-trips RGBA PNG encode/decode and nearest-neighbor upscale losslessly', () => {
         const img     = makeSyntheticImage(80, 32, {glyphRect: {left: 10, top: 8, right: 64, bottom: 24}, glyphSeed: 2}),
               encoded = encodePng(img),
@@ -279,16 +284,18 @@ describe('first-readable-row-helpers (#59)', () => {
         assert.ok(skipped.skippedReasons.includes('missing-preceding-nonmatching-frame'));
     });
 
-    it('never awards a winner on skipped frame, unsupported metric, or overlapping uncertainty intervals', () => {
-        const fast = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 220, fcpMs: 120, firstDomRowMs: 200, uncertaintyIntervalMs: {lowerMs: 200, upperMs: 225}};
-        const slow = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 360, fcpMs: 180, firstDomRowMs: 340, uncertaintyIntervalMs: {lowerMs: 340, upperMs: 365}};
+    it('never awards a winner on skipped frame, unsupported metric, overlapping intervals, or missing planned attempts', () => {
+        const fast    = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 220, fcpMs: 120, firstDomRowMs: 200, uncertaintyIntervalMs: {lowerMs: 200, upperMs: 225}};
+        const slow    = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 360, fcpMs: 180, firstDomRowMs: 340, uncertaintyIntervalMs: {lowerMs: 340, upperMs: 365}};
         const overlap = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 240, fcpMs: 130, firstDomRowMs: 220, uncertaintyIntervalMs: {lowerMs: 220, upperMs: 245}};
 
-        // Disjoint intervals => separated winner
-        const separated = evaluateArmComparisonVerdict([fast], [slow]);
+        // Disjoint complete intervals => separated winner
+        const separated = evaluateArmComparisonVerdict([fast, fast], [slow, slow], 'neo', 'react', {plannedAttemptsPerArm: 2});
         assert.equal(separated.verdict, 'separated');
         assert.equal(separated.winner, 'neo');
         assert.equal(separated.minGapMs, 115);
+        assert.equal(separated.arms.neo.plannedCount, 2);
+        assert.equal(separated.arms.react.plannedCount, 2);
 
         // Overlapping uncertainty intervals => inconclusive, no winner
         const overlapping = evaluateArmComparisonVerdict([fast], [overlap]);
@@ -296,17 +303,105 @@ describe('first-readable-row-helpers (#59)', () => {
         assert.equal(overlapping.winner, null);
         assert.ok(overlapping.reasons[0].startsWith('overlapping-uncertainty-intervals:'));
 
-        // Skipped frame => inconclusive, no winner even when timestamps are far apart
-        const withSkipped = evaluateArmComparisonVerdict([{...fast, skippedFrame: true}], [slow]);
+        // Two attempts each, one React attempt with a skipped frame => inconclusive, no winner
+        const withSkipped = evaluateArmComparisonVerdict(
+            [slow, slow],
+            [fast, {...fast, skippedFrame: true}],
+            'neo',
+            'react',
+            {plannedAttemptsPerArm: 2}
+        );
         assert.equal(withSkipped.verdict, 'inconclusive');
         assert.equal(withSkipped.winner, null);
-        assert.ok(withSkipped.reasons.includes('skipped-frame:neo'));
+        assert.ok(withSkipped.reasons.includes('skipped-frame:react'));
+
+        // One missing attempt (2 Neo vs 1 faster React) => missing-attempts, never awards React a winner
+        const oneMissingExplicit = evaluateArmComparisonVerdict(
+            [slow, slow],
+            [fast],
+            'neo',
+            'react',
+            {plannedAttemptsPerArm: 2}
+        );
+        assert.equal(oneMissingExplicit.verdict, 'inconclusive');
+        assert.equal(oneMissingExplicit.winner, null);
+        assert.ok(oneMissingExplicit.reasons.includes('missing-attempts:react'));
+        assert.equal(oneMissingExplicit.arms.react.plannedCount, 2);
+        assert.equal(oneMissingExplicit.arms.react.count, 1);
+
+        // Unbalanced arms even without explicit plannedAttemptsPerArm still refuse to award a winner
+        const oneMissingImplicit = evaluateArmComparisonVerdict([slow, slow], [fast], 'neo', 'react');
+        assert.equal(oneMissingImplicit.verdict, 'inconclusive');
+        assert.equal(oneMissingImplicit.winner, null);
+        assert.ok(oneMissingImplicit.reasons.includes('missing-attempts:react'));
+
+        // Both arms missing their second planned attempt => both flagged as missing-attempts
+        const bothMissing = evaluateArmComparisonVerdict([fast], [slow], 'neo', 'react', {plannedAttemptsPerArm: 2});
+        assert.equal(bothMissing.verdict, 'inconclusive');
+        assert.equal(bothMissing.winner, null);
+        assert.ok(bothMissing.reasons.includes('missing-attempts:neo'));
+        assert.ok(bothMissing.reasons.includes('missing-attempts:react'));
 
         // Unsupported metric => inconclusive, no winner
         const unsupported = evaluateArmComparisonVerdict([fast], [{...slow, supported: false}]);
         assert.equal(unsupported.verdict, 'inconclusive');
         assert.equal(unsupported.winner, null);
         assert.ok(unsupported.reasons.includes('unsupported-metric:react'));
+
+        // Preserved failed attempt record keeps verdict inconclusive rather than dropping the failed load
+        const failedAttempt = buildFailedAttemptRecord({
+            attemptTag       : 'p2-react-360x800-capture-on',
+            arm              : 'react',
+            pair             : 2,
+            armOrder         : 'react,neo',
+            widthOrderIndex  : 0,
+            captureMode      : 'screencast-png',
+            viewport         : parseViewportSpec('360x800'),
+            deviceScaleFactor: 1,
+            error            : new Error('navigation timeout')
+        });
+        const preservedFailure = evaluateArmComparisonVerdict(
+            [slow, slow],
+            [fast, {
+                supported            : failedAttempt.readability.supported,
+                readable             : failedAttempt.readability.readable,
+                skippedFrame         : failedAttempt.readability.skippedFrame,
+                firstReadableFrameMs : failedAttempt.observations.firstReadableFrameMs,
+                fcpMs                : failedAttempt.observations.fcpMs,
+                firstDomRowMs        : failedAttempt.observations.firstDomRowMs,
+                uncertaintyIntervalMs: failedAttempt.observations.uncertaintyIntervalMs
+            }],
+            'neo',
+            'react',
+            {plannedAttemptsPerArm: 2}
+        );
+        assert.equal(preservedFailure.verdict, 'inconclusive');
+        assert.equal(preservedFailure.winner, null);
+        assert.ok(preservedFailure.reasons.includes('skipped-frame:react'));
+        assert.ok(preservedFailure.reasons.includes('unsupported-metric:react'));
+
+        assert.throws(
+            () => evaluateArmComparisonVerdict([fast], [slow], 'neo', 'react', {plannedAttemptsPerArm: 0}),
+            /plannedAttemptsPerArm must be a positive integer/
+        );
+    });
+
+    it('deletes stale arm report files before starting a run in a reused output directory', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-first-readable-stale-'));
+        try {
+            const stalePath = path.join(tmpDir, 'arm-p1-react.json');
+            fs.writeFileSync(stalePath, JSON.stringify({stale: true}));
+            assert.equal(fs.existsSync(stalePath), true);
+
+            const preparedPath = prepareArmOutputFile(tmpDir, 1, 'react');
+            assert.equal(preparedPath, stalePath);
+            assert.equal(fs.existsSync(stalePath), false);
+
+            // Idempotent when no prior arm file exists
+            assert.equal(prepareArmOutputFile(tmpDir, 2, 'neo'), path.join(tmpDir, 'arm-p2-neo.json'));
+        } finally {
+            fs.rmSync(tmpDir, {recursive: true, force: true});
+        }
     });
 
     it('validates viewport specifications and compareCrops dimension safety', () => {

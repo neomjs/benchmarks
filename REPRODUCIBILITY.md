@@ -176,7 +176,7 @@ Each run emits `report.json` alongside legible cropped before/after PNGs under `
   - `byArm.<arm>.desktopUnobscured1280`: untimed `1280 × 720` unobscured desktop control (settings closed and open).
   - `byArm.<arm>.transparentInputShield`: untimed `360 × 800` touch control placing a transparent pointer-catching overlay over row 0, verifying that the name crop stays byte-identical (`readability`) while a browser tap misses row 0, and that removing the shield lets the tap hit row 0 with verified event source key and actual selection where supported (`actionability`). Readability and actionability stay strictly separate.
   - `byArm.<arm>.rejectionControls`: live verification of `wrongBuild` (against the real dev server entry), `wrongName`, `emptyContent`, and `hiddenTab` rejections.
-- **`comparisonsByWidth`**: per-viewport comparison that returns `verdict: "inconclusive"` (`winner: null`) whenever any attempt has a skipped frame, an unsupported metric, or overlapping conservative uncertainty intervals between arms.
+- **`comparisonsByWidth`**: per-viewport comparison that returns `verdict: "inconclusive"` (`winner: null`) whenever any planned attempt is missing (`missing-attempts`), has a skipped frame, an unsupported metric, or overlapping conservative uncertainty intervals between arms.
 
 #### Clock, emulation, and hardware caveats
 
