@@ -94,6 +94,11 @@ class StreamController extends Base {
      */
     streamTickTimestamps = []
     /**
+     * @member {Number|null} streamOriginEpochMs=null
+     * @protected
+     */
+    streamOriginEpochMs = null
+    /**
      * @member {Boolean} isStreaming=false
      */
     isStreaming = false
@@ -270,20 +275,23 @@ class StreamController extends Base {
     }
 
     /**
-     * @summary Starts the deterministic 60 Hz / 1,000 updates/sec stream inside the App Worker.
+     * @summary Starts the deterministic 60 Hz / 1,000 updates/sec stream inside the App Worker,
+     * optionally anchored to an exact cross-realm epoch timestamp (`targetStartEpochMs`) so paired runs
+     * share identical display-frame phase offsets.
      * @param {Object} [data={}]
      * @returns {Object}
      */
     startStream({
-        hz            = defaultStreamHz,
-        updatesPerSec = defaultUpdatesPerSec,
-        cellsPerTick  = null,
-        seedOffset    = 20261227
+        hz                 = defaultStreamHz,
+        updatesPerSec      = defaultUpdatesPerSec,
+        cellsPerTick       = null,
+        seedOffset         = 20261227,
+        targetStartEpochMs = null
     } = {}) {
         let me = this;
 
         if (me.streamTimerId !== null) {
-            clearInterval(me.streamTimerId);
+            clearTimeout(me.streamTimerId);
             me.streamTimerId = null;
         }
         if (me.streamRowsChangeListener && me.grid?.store) {
@@ -312,27 +320,34 @@ class StreamController extends Base {
         };
         store.on('rowsChange', me.streamRowsChangeListener);
 
-        const startedPerfMs = performance.now(),
-              intervalMs    = 1000 / hz;
+        const intervalMs          = 1000 / hz,
+              nowEpochMs          = performance.timeOrigin + performance.now(),
+              streamOriginEpochMs = (typeof targetStartEpochMs === 'number' && Number.isFinite(targetStartEpochMs))
+                  ? targetStartEpochMs
+                  : nowEpochMs;
+
+        me.streamOriginEpochMs = streamOriginEpochMs;
 
         let ticksEmitted = 0;
 
         const dispatchOneTick = () => {
             const tick               = generator.nextTick(),
+                  dueEpochMs         = streamOriginEpochMs + (tick.tickId - 1) * intervalMs,
                   submittedAtEpochMs = performance.timeOrigin + performance.now();
 
             ticksEmitted++;
             tracker.recordExpectedTick(tick);
-            tracker.recordDeliveredTick(tick, performance.now() - startedPerfMs, 'delivered', false);
+            tracker.recordDeliveredTick(tick, submittedAtEpochMs - streamOriginEpochMs, 'delivered', false);
 
             me.streamTickTimestamps.push({
                 tickId            : tick.tickId,
-                submittedAtEpochMs,
+                dueEpochMs        : Math.round(dueEpochMs * 1000) / 1000,
+                submittedAtEpochMs: Math.round(submittedAtEpochMs * 1000) / 1000,
                 firstId           : tick.updates[0]?.id ?? null,
                 firstNumber7      : tick.updates[0]?.number7 ?? null
             });
-            if (me.streamTickTimestamps.length > 1200) {
-                me.streamTickTimestamps.splice(0, me.streamTickTimestamps.length - 1200);
+            if (me.streamTickTimestamps.length > 10000) {
+                me.streamTickTimestamps.splice(0, me.streamTickTimestamps.length - 10000);
             }
 
             grid.bulkUpdateRecords(tick.updates);
@@ -347,23 +362,42 @@ class StreamController extends Base {
             }
         };
 
-        dispatchOneTick();
+        const scheduleLoop = () => {
+            if (!me.isStreaming) return;
 
-        me.streamTimerId = setInterval(() => {
-            const elapsed  = performance.now() - startedPerfMs,
-                  dueCount = Math.floor(elapsed / intervalMs) + 1,
-                  backlog  = Math.min(4, Math.max(0, dueCount - ticksEmitted));
+            const currentEpochMs = performance.timeOrigin + performance.now(),
+                  elapsed        = currentEpochMs - streamOriginEpochMs;
 
-            for (let i = 0; i < backlog; i++) {
-                dispatchOneTick();
+            if (elapsed >= 0) {
+                const dueCount = Math.floor(elapsed / intervalMs) + 1,
+                      backlog  = Math.min(4, Math.max(0, dueCount - ticksEmitted));
+
+                for (let i = 0; i < backlog; i++) {
+                    dispatchOneTick();
+                }
             }
-        }, 4);
+
+            if (!me.isStreaming) return;
+
+            const nextDueEpochMs = streamOriginEpochMs + ticksEmitted * intervalMs,
+                  delayMs        = Math.max(1, Math.ceil(nextDueEpochMs - (performance.timeOrigin + performance.now())));
+
+            me.streamTimerId = setTimeout(scheduleLoop, delayMs);
+        };
+
+        if (nowEpochMs >= streamOriginEpochMs) {
+            scheduleLoop();
+        } else {
+            const initialDelayMs = Math.max(0, Math.ceil(streamOriginEpochMs - nowEpochMs));
+            me.streamTimerId = setTimeout(scheduleLoop, initialDelayMs);
+        }
 
         return {
-            started      : true,
+            started            : true,
             hz,
             updatesPerSec,
-            useVdomWorker: Boolean(Neo.config?.useVdomWorker)
+            streamOriginEpochMs: Math.round(streamOriginEpochMs * 1000) / 1000,
+            useVdomWorker      : Boolean(Neo.config?.useVdomWorker)
         };
     }
 
@@ -375,8 +409,10 @@ class StreamController extends Base {
     async stopStream() {
         let me = this;
 
+        const stopEpochMs = performance.timeOrigin + performance.now();
+
         if (me.streamTimerId !== null) {
-            clearInterval(me.streamTimerId);
+            clearTimeout(me.streamTimerId);
             me.streamTimerId = null;
         }
         me.isStreaming = false;
@@ -399,7 +435,10 @@ class StreamController extends Base {
             tracker.markDrain();
         }
 
-        const snap = tracker ? tracker.getSnapshot() : {};
+        const snap           = tracker ? tracker.getSnapshot() : {},
+              originEpochMs  = me.streamOriginEpochMs ?? stopEpochMs,
+              streamActiveMs = Math.max(1, Math.round((stopEpochMs - originEpochMs) * 100) / 100);
+
         me.viewport?.updateStreamStatus?.(
             `Stopped · delivered ${snap.delivered ?? 0} · applied ${snap.applied ?? 0}`,
             false
@@ -407,7 +446,10 @@ class StreamController extends Base {
 
         return {
             ...snap,
-            tickTimestamps: [...me.streamTickTimestamps]
+            streamOriginEpochMs: Math.round(originEpochMs * 1000) / 1000,
+            stopEpochMs        : Math.round(stopEpochMs * 1000) / 1000,
+            streamActiveMs,
+            tickTimestamps     : [...me.streamTickTimestamps]
         };
     }
 
@@ -456,8 +498,9 @@ class StreamController extends Base {
      * @param {...*} args
      */
     destroy(...args) {
+        this.isStreaming = false;
         if (this.streamTimerId !== null) {
-            clearInterval(this.streamTimerId);
+            clearTimeout(this.streamTimerId);
             this.streamTimerId = null;
         }
         super.destroy(...args);

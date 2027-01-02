@@ -4,15 +4,16 @@ import os              from 'node:os';
 import path            from 'node:path';
 import {describe, it}  from 'node:test';
 import {fileURLToPath} from 'node:url';
+import * as streamGenerator from '../../apps/suites/shared/liveStream/streamGenerator.mjs';
 import {
     GRID_LAYOUT,
     buildControlReplaySchedule,
-    computePercentile,
     controlReplayKeys,
     createStreamTelemetryTracker,
     createStreamTickGenerator,
     datasetRecipeVersion,
     decodeStreamTickFromNumber7,
+    defaultPinnedTargetIds,
     encodeStreamNumber7,
     evaluateReplayOutcome,
     executeControlReplay,
@@ -20,8 +21,7 @@ import {
     getExpectedBaselineRow,
     queuedWriteControl,
     replayInterventions,
-    resolveTickBatchSize,
-    summarizeStreamMetrics
+    resolveTickBatchSize
 } from '../../apps/suites/shared/liveStream/streamGenerator.mjs';
 import {discoverSuiteInputs} from '../../apps/suites/react/vite.config.mjs';
 import {
@@ -30,21 +30,36 @@ import {
     formatReceiptMarkdown,
     writeReceipt
 } from '../utils/receipt-writer.mjs';
-import {pairedComparisonSummary} from '../utils/stats.mjs';
+import {
+    pairedComparisonSummary,
+    percentile
+} from '../utils/stats.mjs';
 import {
     DEFAULT_LIVE_STREAM_OUTPUT_REL_DIR,
+    LIVE_STREAM_METRIC_SPECS,
+    LIVE_STREAM_PHASE_NAMES,
     LIVE_STREAM_PUBLICATION_POLICY,
+    buildLiveStreamMetrics,
+    buildLiveStreamPhaseSchedule,
     buildLiveStreamReceipt,
+    buildStreamPhaseOffsets,
     checkLiveStreamQuietHost,
-    resolveLiveStreamRunConfig
+    computeTickToPaintLatencies,
+    computeVisibleRowUpdateStats,
+    evaluatePhaseStepParity,
+    evaluateThroughputCheck,
+    resolveLiveStreamRunConfig,
+    summarizeStreamAccounting,
+    summarizeStreamMetrics
 } from './live-stream-receipt.mjs';
 
 /**
  * @module tests/suites/live-stream.contract.test
  * @summary Fast zero-network Node native contract tests verifying the shared deterministic 50,000 × 50
  * live-stream generator, locked 32px/36px layout parity, 4-arm delivery-vs-supersession accounting,
- * metric aggregation, shared-floor Neo/React workspace wiring, absence of standalone duplicate workspaces
- * or committed busy-night reports, and strict publication-policy gating across JSON and Markdown receipts.
+ * fixed deterministic four-phase scroll schedule, pre-paint every-tick latency accounting, frame phase
+ * offsets, visible-row update coverage, pass/fail throughput verification, single-source percentile reuse,
+ * shared-floor Neo/React workspace wiring, and strict publication-policy gating.
  */
 
 const __filename = fileURLToPath(import.meta.url);
@@ -63,8 +78,14 @@ function buildSyntheticMetrics(pairs) {
             lowerIsBetter: true,
             plannedPairs : pairs
         }),
+        pairedComparisonSummary(Array.from({length: pairs}, () => ({neo: 16, react: 28})), {
+            label        : 'Tick-to-paint latency (median)',
+            unit         : 'ms',
+            lowerIsBetter: true,
+            plannedPairs : pairs
+        }),
         pairedComparisonSummary(Array.from({length: pairs}, () => ({neo: 24, react: 18})), {
-            label        : 'Update-to-paint latency (p95)',
+            label        : 'Tick-to-paint latency (p95)',
             unit         : 'ms',
             lowerIsBetter: true,
             plannedPairs : pairs
@@ -78,10 +99,12 @@ function buildSyntheticMetrics(pairs) {
  * @returns {{receipt: Object, markdown: String, quietCheck: Object, runConfig: Object}}
  */
 function evaluatePolicyScenario({
-    env        = {},
-    loadBefore = [1.0, 1.0, 1.0],
-    loadAfter  = [1.0, 1.0, 1.0],
-    parity     = {neoRowHeightPx: 32, reactRowHeightPx: 32, neoVisibleRows: 20, reactVisibleRows: 20}
+    env             = {},
+    loadBefore      = [1.0, 1.0, 1.0],
+    loadAfter       = [1.0, 1.0, 1.0],
+    parity          = {neoRowHeightPx: 32, reactRowHeightPx: 32, neoVisibleRows: 20, reactVisibleRows: 20},
+    phaseSummary    = null,
+    throughputCheck = null
 } = {}) {
     const runConfig  = resolveLiveStreamRunConfig(env, {repoRoot});
     const quietCheck = checkLiveStreamQuietHost({runConfig, loadavg: loadBefore});
@@ -101,7 +124,9 @@ function evaluatePolicyScenario({
         metrics   : buildSyntheticMetrics(runConfig.pairs),
         host,
         quietCheck,
-        versions
+        versions,
+        phaseSummary,
+        throughputCheck
     });
     const markdown = formatReceiptMarkdown(receipt);
     return {receipt, markdown, quietCheck, runConfig};
@@ -127,8 +152,11 @@ describe('liveStream shared deterministic generator and layout contract', () => 
         const single = getExpectedBaselineRow(15000, 50000, 50);
         assert.deepEqual(single, dataset[15000]);
 
-        const firstAmanda = dataset.find(row => row.firstname === 'Amanda');
-        assert.equal(firstAmanda?.id, 13);
+        const amandas = dataset.filter(row => row.firstname === 'Amanda');
+        assert.equal(amandas[0]?.id, 13);
+        assert.equal(amandas[12]?.id, 743);
+        assert.ok(defaultPinnedTargetIds.includes(13));
+        assert.ok(defaultPinnedTargetIds.includes(743));
     });
 
     it('emits identical deterministic 60 Hz / 1,000 updates/sec tick batches across generators', () => {
@@ -284,15 +312,169 @@ describe('liveStream 4-arm delivery-vs-supersession replay control', () => {
     });
 });
 
-describe('liveStream metrics aggregation and shared-floor workspace wiring', () => {
-    it('computes percentiles, dropped frames (>33.3 ms), and Long-Task TBT accurately', () => {
-        assert.equal(computePercentile([], 0.95), null);
-        assert.equal(computePercentile([16, 16, 17, 18, 40], 0.95), 40);
+describe('liveStream deterministic four-phase schedule, every-tick latency, and accounting', () => {
+    it('builds an identical fixed-step four-phase schedule and catches Neo-vs-React step mismatches', () => {
+        const schedA = buildLiveStreamPhaseSchedule({durationMs: 10000});
+        const schedB = buildLiveStreamPhaseSchedule({durationMs: 10000});
 
+        assert.deepEqual(schedA, schedB);
+        assert.deepEqual(Object.keys(schedA.phases), [...LIVE_STREAM_PHASE_NAMES]);
+        assert.equal(schedA.nominalDurationMs, 10000);
+        assert.equal(schedA.expectedStepCounts.steadyTop, 10);
+        assert.equal(schedA.expectedStepCounts.rapidScrollDown, 12);
+        assert.equal(schedA.expectedStepCounts.rapidScrollUp, 12);
+        assert.equal(schedA.expectedStepCounts.filterAndSettle, 12);
+        assert.equal(schedA.expectedStepCounts.total, 46);
+
+        const shortSched = buildLiveStreamPhaseSchedule({durationMs: 3000});
+        assert.deepEqual(shortSched.expectedStepCounts, schedA.expectedStepCounts);
+        assert.ok(shortSched.nominalDurationMs < schedA.nominalDurationMs);
+
+        const matched = evaluatePhaseStepParity([
+            {pair: 1, neo: {phaseStepCounts: {...schedA.expectedStepCounts}}, react: {phaseStepCounts: {...schedA.expectedStepCounts}}}
+        ], schedA.expectedStepCounts);
+        assert.equal(matched.matched, true);
+        assert.deepEqual(matched.mismatches, []);
+
+        const mismatched = evaluatePhaseStepParity([
+            {
+                pair : 1,
+                neo  : {phaseStepCounts: {...schedA.expectedStepCounts}},
+                react: {phaseStepCounts: {...schedA.expectedStepCounts, rapidScrollDown: 10}}
+            }
+        ], schedA.expectedStepCounts);
+        assert.equal(mismatched.matched, false);
+        assert.ok(mismatched.mismatches.some(m => m.includes('rapidScrollDown')));
+
+        const mismatchPolicy = evaluatePolicyScenario({phaseSummary: mismatched});
+        assert.equal(mismatchPolicy.receipt.publishable, false);
+        assert.ok(mismatchPolicy.receipt.floorFailures.some(f => f.includes('phase step-count mismatch')));
+    });
+
+    it('spreads deterministic start phase offsets evenly across a single display frame', () => {
+        assert.deepEqual(buildStreamPhaseOffsets(5, 60), [0, 3.33, 6.67, 10, 13.33]);
+        assert.deepEqual(buildStreamPhaseOffsets(2, 60), [0, 8.33]);
+        assert.throws(() => buildStreamPhaseOffsets(0, 60), RangeError);
+        assert.throws(() => buildStreamPhaseOffsets(5, 0), RangeError);
+    });
+
+    it('counts every emitted tick 1..lastShown so batched/overwritten ticks wait until the newer frame paints', () => {
+        const intervalMs     = 1000 / 60;
+        const tickTimestamps = [1, 2, 3, 4].map(tickId => ({
+            tickId,
+            dueEpochMs: Math.round(((tickId - 1) * intervalMs) * 100) / 100
+        }));
+
+        // All four ticks render on screen individually
+        const everyTick = computeTickToPaintLatencies([
+            {tickId: 1, at: 10},
+            {tickId: 2, at: 26.67},
+            {tickId: 3, at: 43.33},
+            {tickId: 4, at: 60}
+        ], tickTimestamps);
+        assert.equal(everyTick.emittedTicks, 4);
+        assert.equal(everyTick.lastShownTick, 4);
+        assert.equal(everyTick.renderedTicks, 4);
+        assert.equal(everyTick.renderedTickPct, 100);
+        assert.equal(everyTick.countedTicks, 4);
+        assert.deepEqual(everyTick.latenciesMs, [10, 10, 10, 10]);
+
+        // Coalescing drops ticks 1 and 3 before paint: ticks 1 and 3 MUST wait until ticks 2 and 4 paint
+        const coalesced = computeTickToPaintLatencies([
+            {tickId: 2, at: 26.67},
+            {tickId: 4, at: 60}
+        ], tickTimestamps);
+        assert.equal(coalesced.emittedTicks, 4);
+        assert.equal(coalesced.lastShownTick, 4);
+        assert.equal(coalesced.renderedTicks, 2);
+        assert.equal(coalesced.renderedTickPct, 50);
+        assert.equal(coalesced.countedTicks, 4);
+        assert.deepEqual(coalesced.latenciesMs, [26.67, 10, 26.67, 10]);
+
+        const coalescedSummary = summarizeStreamMetrics({
+            frameIntervalsMs        : [16.67, 16.67],
+            updateToPaintLatenciesMs: coalesced.latenciesMs
+        });
+        assert.equal(coalescedSummary.updateToPaintP50Ms, 18.34);
+        assert.equal(coalescedSummary.updateToPaintP95Ms, 26.67);
+    });
+
+    it('computes visible-row update coverage accurately (~12% at top of the 50k grid)', () => {
+        const tickTimestamps = Array.from({length: 60}, (_, idx) => ({
+            tickId    : idx + 1,
+            dueEpochMs: idx * (1000 / 60)
+        }));
+        const topRowIds = Array.from({length: 20}, (_, idx) => idx + 1);
+        const deepRowIds = Array.from({length: 20}, (_, idx) => 4993 + idx); // contains 5001
+
+        const stats = computeVisibleRowUpdateStats({
+            tickTimestamps,
+            visibleRowSnapshots: [
+                {at: 0, ids: topRowIds},
+                {at: 500, ids: deepRowIds}
+            ],
+            steadyTopEndEpochMs: 499
+        });
+
+        assert.equal(stats.totalUpdates, 1000);
+        assert.ok(stats.steadyTopVisibleRowUpdatePct >= 11 && stats.steadyTopVisibleRowUpdatePct <= 13,
+            `expected ~12% visible-row updates at top, got ${stats.steadyTopVisibleRowUpdatePct}%`);
+        assert.ok(stats.visibleRowUpdatePct >= 8 && stats.visibleRowUpdatePct <= 10,
+            `expected ~9% combined top+deep visible-row updates, got ${stats.visibleRowUpdatePct}%`);
+    });
+
+    it('evaluates fixed-rate throughput as a pass/fail check and excludes it from scored metric rows', () => {
+        const labels = LIVE_STREAM_METRIC_SPECS.map(s => s.label);
+        assert.ok(!labels.some(l => /throughput/i.test(l)), 'throughput must be a pass/fail check, not a scored metric row');
+        assert.ok(labels.includes('RAF frame interval (median)'));
+        assert.ok(labels.includes('RAF frame interval (p95)'));
+        assert.ok(labels.includes('Tick-to-paint latency (median)'));
+        assert.ok(labels.includes('Tick-to-paint latency (p95)'));
+        assert.equal(labels.indexOf('Tick-to-paint latency (median)') + 1, labels.indexOf('Tick-to-paint latency (p95)'));
+        assert.equal(labels.indexOf('RAF frame interval (median)') + 1, labels.indexOf('RAF frame interval (p95)'));
+
+        const passPairs = [
+            {
+                pair : 1,
+                neo  : {streamDelivery: {expectedUpdates: 10000, delivered: 10000, applied: 10000, pendingAfterDrain: 0, effectiveUpdatesPerSec: 998.5}},
+                react: {streamDelivery: {expectedUpdates: 10000, delivered: 10000, applied: 10000, pendingAfterDrain: 0, effectiveUpdatesPerSec: 996.2}}
+            }
+        ];
+        const passCheck = evaluateThroughputCheck(passPairs, {targetUpdatesPerSec: 1000});
+        assert.equal(passCheck.passed, true);
+        assert.equal(passCheck.neo.passed, true);
+        assert.equal(passCheck.react.passed, true);
+        assert.deepEqual(passCheck.failures, []);
+
+        const failPairs = [
+            {
+                pair : 1,
+                neo  : {streamDelivery: {expectedUpdates: 10000, delivered: 10000, applied: 10000, pendingAfterDrain: 0, effectiveUpdatesPerSec: 998.5}},
+                react: {streamDelivery: {expectedUpdates: 10000, delivered: 10000, applied: 10000, pendingAfterDrain: 0, effectiveUpdatesPerSec: 810.0}}
+            }
+        ];
+        const failCheck = evaluateThroughputCheck(failPairs, {targetUpdatesPerSec: 1000});
+        assert.equal(failCheck.passed, false);
+        assert.equal(failCheck.neo.passed, true);
+        assert.equal(failCheck.react.passed, false);
+
+        const failedThroughputReceipt = evaluatePolicyScenario({throughputCheck: failCheck});
+        assert.equal(failedThroughputReceipt.receipt.publishable, false);
+        assert.ok(failedThroughputReceipt.receipt.floorFailures.some(f => f.includes('throughput check failed')));
+    });
+});
+
+describe('liveStream metrics aggregation and shared-floor workspace wiring', () => {
+    it('removes duplicate percentile() from streamGenerator and reuses tests/utils/stats.mjs percentile()', () => {
+        assert.equal('computePercentile' in streamGenerator, false, 'duplicate computePercentile must not exist in streamGenerator.mjs');
+        assert.equal('summarizeStreamMetrics' in streamGenerator, false, 'summarizeStreamMetrics belongs in live-stream-receipt.mjs');
+
+        const frameIntervalsMs        = [16.6, 16.7, 16.5, 34.0, 52.5, 16.6];
+        const updateToPaintLatenciesMs = [8.2, 12.4, 21.6, 33.1];
         const summary = summarizeStreamMetrics({
-            frameIntervalsMs        : [16.6, 16.7, 16.5, 34.0, 52.5, 16.6],
-            longTaskDurationsMs     : [62.5, 110.0, 48.0],
-            updateToPaintLatenciesMs: [8.2, 12.4, 21.6, 33.1]
+            frameIntervalsMs,
+            longTaskDurationsMs: [62.5, 110.0, 48.0],
+            updateToPaintLatenciesMs
         });
 
         assert.equal(summary.frameCount, 6);
@@ -300,9 +482,63 @@ describe('liveStream metrics aggregation and shared-floor workspace wiring', () 
         assert.equal(summary.longTaskCount, 3);
         assert.equal(summary.longTaskTotalBlockMs, 72.5);
         assert.equal(summary.maxLongTaskMs, 110);
+        assert.equal(summary.p50RafIntervalMs, Math.round(percentile(frameIntervalsMs, 50) * 100) / 100);
+        assert.equal(summary.p95RafIntervalMs, Math.round(percentile(frameIntervalsMs, 95) * 100) / 100);
+        assert.equal(summary.p99RafIntervalMs, Math.round(percentile(frameIntervalsMs, 99) * 100) / 100);
         assert.equal(summary.maxRafIntervalMs, 52.5);
         assert.equal(summary.updateToPaintSamples, 4);
+        assert.equal(summary.updateToPaintP50Ms, Math.round(percentile(updateToPaintLatenciesMs, 50) * 100) / 100);
+        assert.equal(summary.updateToPaintP95Ms, Math.round(percentile(updateToPaintLatenciesMs, 95) * 100) / 100);
         assert.equal(summary.updateToPaintMaxMs, 33.1);
+
+        const emptySummary = summarizeStreamMetrics({});
+        assert.equal(emptySummary.p50RafIntervalMs, null);
+        assert.equal(emptySummary.p95RafIntervalMs, null);
+        assert.equal(emptySummary.updateToPaintP50Ms, null);
+        assert.equal(emptySummary.updateToPaintP95Ms, null);
+    });
+
+    it('builds all primary scored metrics and stream accounting summaries cleanly from pair data', () => {
+        const makeRun = (tbt, u2pP50, u2pP95, renderedPct) => ({
+            metrics: {
+                longTaskTotalBlockMs: tbt,
+                longTaskCount       : tbt > 0 ? 3 : 0,
+                p50RafIntervalMs    : 16.67,
+                p95RafIntervalMs    : 18.2,
+                maxRafIntervalMs    : 24.5,
+                droppedFramePct     : 0.5,
+                averageFps          : 59.8,
+                updateToPaintP50Ms  : u2pP50,
+                updateToPaintP95Ms  : u2pP95
+            },
+            tickAccounting: {
+                emittedTicks   : 600,
+                renderedTicks  : Math.round(600 * renderedPct / 100),
+                renderedTickPct: renderedPct,
+                countedTicks   : 600
+            },
+            visibleRowUpdates: {
+                visibleRowUpdateCount       : 900,
+                visibleRowUpdatePct         : 9.0,
+                steadyTopVisibleRowUpdatePct: 12.0
+            }
+        });
+
+        const pairData = [
+            {pair: 1, neo: makeRun(0, 12, 22, 97), react: makeRun(180, 24, 58, 56)},
+            {pair: 2, neo: makeRun(0, 13, 23, 96), react: makeRun(210, 26, 62, 55)}
+        ];
+
+        const built = buildLiveStreamMetrics(pairData, 2);
+        assert.equal(built.length, LIVE_STREAM_METRIC_SPECS.length);
+        assert.equal(built.find(m => m.label === 'Tick-to-paint latency (median)')?.winner, 'neo');
+        assert.equal(built.find(m => m.label === 'Tick-to-paint latency (p95)')?.winner, 'neo');
+
+        const accounting = summarizeStreamAccounting(pairData, [0, 8.33]);
+        assert.deepEqual(accounting.phaseOffsetsMs, [0, 8.33]);
+        assert.equal(accounting.neo.renderedTickPctMedian, 96.5);
+        assert.equal(accounting.react.renderedTickPctMedian, 55.5);
+        assert.equal(accounting.neo.steadyTopVisibleRowUpdatePctMedian, 12);
     });
 
     it('stands cleanly on apps/suites with zero standalone duplicate workspace or committed busy-night reports', () => {
@@ -333,6 +569,13 @@ describe('liveStream metrics aggregation and shared-floor workspace wiring', () 
             'utf8'
         );
         assert.match(neoGridSrc, /rowHeight:\s*GRID_LAYOUT\.rowHeight/, 'Neo GridContainer must set explicit rowHeight');
+
+        const specSrc = fs.readFileSync(
+            path.join(repoRoot, 'tests/suites/live-stream.spec.mjs'),
+            'utf8'
+        );
+        assert.doesNotMatch(specSrc, /while\s*\(\s*Date\.now\(\)\s*</, 'timed scroll phases must use fixed step lists, never clock-duration loops');
+        assert.match(specSrc, /new ResizeObserver/, 'pre-paint probe must use ResizeObserver pulse after rAF callbacks and layout');
     });
 
     it('defaults output directory inside gitignored test-results/ rather than committed reports/', () => {
@@ -358,7 +601,7 @@ describe('liveStream receipt publication policy', () => {
     it('withholds publication in both JSON and Markdown for exploratory overrides and parity mismatches', () => {
         const onePair = evaluatePolicyScenario({env: {LIVE_STREAM_PAIRS: '1'}});
         assert.equal(onePair.receipt.publishable, false);
-        assert.ok(onePair.receipt.floorFailures.some(m => m.includes('publication minimum')));
+        assert.ok(onePair.receipt.floorFailures.some(m => m.includes('minPairs=5')));
         assert.ok(onePair.markdown.includes('NON-PUBLISHABLE'));
 
         const noWarmup = evaluatePolicyScenario({env: {LIVE_STREAM_WARMUP: '0'}});

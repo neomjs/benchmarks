@@ -129,6 +129,8 @@ function App() {
     const lastSubmittedByIdRef    = useRef(new Map());
     const statusTextRef           = useRef(null);
     const streamTimerRef          = useRef(null);
+    const streamActiveRef         = useRef(false);
+    const streamOriginEpochMsRef  = useRef(null);
     const streamTrackerRef        = useRef(null);
     const streamTickTimestampsRef = useRef([]);
     const inFlightCountRef        = useRef(0);
@@ -250,8 +252,11 @@ function App() {
     }, [queryConfig.rows, queryConfig.cols]);
 
     const stopLiveStream = useCallback(async () => {
+        const stopEpochMs = performance.timeOrigin + performance.now();
+
+        streamActiveRef.current = false;
         if (streamTimerRef.current !== null) {
-            clearInterval(streamTimerRef.current);
+            clearTimeout(streamTimerRef.current);
             streamTimerRef.current = null;
         }
         setIsStreaming(false);
@@ -267,6 +272,9 @@ function App() {
             tracker.markDrain();
         }
 
+        const originEpochMs  = streamOriginEpochMsRef.current ?? stopEpochMs,
+              streamActiveMs = Math.max(1, Math.round((stopEpochMs - originEpochMs) * 100) / 100);
+
         if (statusTextRef.current) {
             const snap = tracker?.getSnapshot();
             statusTextRef.current.textContent = snap
@@ -276,19 +284,24 @@ function App() {
 
         return {
             ...(tracker ? tracker.getSnapshot() : {}),
-            tickTimestamps: [...streamTickTimestampsRef.current]
+            streamOriginEpochMs: Math.round(originEpochMs * 1000) / 1000,
+            stopEpochMs        : Math.round(stopEpochMs * 1000) / 1000,
+            streamActiveMs,
+            tickTimestamps     : [...streamTickTimestampsRef.current]
         };
     }, [waitForDrain]);
 
     const startLiveStream = useCallback(({
-        hz            = defaultStreamHz,
-        updatesPerSec = defaultUpdatesPerSec,
-        cellsPerTick  = null,
-        seedOffset    = 20261227,
-        adapterMode   = queryConfig.adapterMode
+        hz                 = defaultStreamHz,
+        updatesPerSec      = defaultUpdatesPerSec,
+        cellsPerTick       = null,
+        seedOffset         = 20261227,
+        adapterMode        = queryConfig.adapterMode,
+        targetStartEpochMs = null
     } = {}) => {
+        streamActiveRef.current = false;
         if (streamTimerRef.current !== null) {
-            clearInterval(streamTimerRef.current);
+            clearTimeout(streamTimerRef.current);
             streamTimerRef.current = null;
         }
 
@@ -308,30 +321,38 @@ function App() {
         const tracker = createStreamTelemetryTracker({retainFullLogs: false});
         streamTrackerRef.current        = tracker;
         streamTickTimestampsRef.current = [];
+        streamActiveRef.current         = true;
 
-        const startedPerfMs = performance.now(),
-              intervalMs    = 1000 / hz;
+        const intervalMs          = 1000 / hz,
+              nowEpochMs          = performance.timeOrigin + performance.now(),
+              streamOriginEpochMs = (typeof targetStartEpochMs === 'number' && Number.isFinite(targetStartEpochMs))
+                  ? targetStartEpochMs
+                  : nowEpochMs;
+
+        streamOriginEpochMsRef.current = streamOriginEpochMs;
 
         let ticksEmitted = 0;
 
         const dispatchOneTick = () => {
             const tick               = generator.nextTick(),
+                  dueEpochMs         = streamOriginEpochMs + (tick.tickId - 1) * intervalMs,
                   submittedAtEpochMs = performance.timeOrigin + performance.now();
 
             ticksEmitted++;
             tracker.recordExpectedTick(tick);
-            tracker.recordDeliveredTick(tick, performance.now() - startedPerfMs, 'delivered', false);
+            tracker.recordDeliveredTick(tick, submittedAtEpochMs - streamOriginEpochMs, 'delivered', false);
             tracker.recordSubmittedBatch(tick.updates);
 
             const ring = streamTickTimestampsRef.current;
             ring.push({
                 tickId            : tick.tickId,
-                submittedAtEpochMs,
+                dueEpochMs        : Math.round(dueEpochMs * 1000) / 1000,
+                submittedAtEpochMs: Math.round(submittedAtEpochMs * 1000) / 1000,
                 firstId           : tick.updates[0]?.id ?? null,
                 firstNumber7      : tick.updates[0]?.number7 ?? null
             });
-            if (ring.length > 1200) {
-                ring.splice(0, ring.length - 1200);
+            if (ring.length > 10000) {
+                ring.splice(0, ring.length - 10000);
             }
 
             const replacementRows = buildReplacementRows(tick.updates, adapterMode);
@@ -350,23 +371,43 @@ function App() {
             }
         };
 
-        setIsStreaming(true);
-        dispatchOneTick();
+        const scheduleLoop = () => {
+            if (!streamActiveRef.current) return;
 
-        streamTimerRef.current = setInterval(() => {
-            const elapsed  = performance.now() - startedPerfMs,
-                  dueCount = Math.floor(elapsed / intervalMs) + 1,
-                  backlog  = Math.min(4, Math.max(0, dueCount - ticksEmitted));
+            const currentEpochMs = performance.timeOrigin + performance.now(),
+                  elapsed        = currentEpochMs - streamOriginEpochMs;
 
-            for (let i = 0; i < backlog; i++) {
-                dispatchOneTick();
+            if (elapsed >= 0) {
+                const dueCount = Math.floor(elapsed / intervalMs) + 1,
+                      backlog  = Math.min(4, Math.max(0, dueCount - ticksEmitted));
+
+                for (let i = 0; i < backlog; i++) {
+                    dispatchOneTick();
+                }
             }
-        }, 4);
+
+            if (!streamActiveRef.current) return;
+
+            const nextDueEpochMs = streamOriginEpochMs + ticksEmitted * intervalMs,
+                  delayMs        = Math.max(1, Math.ceil(nextDueEpochMs - (performance.timeOrigin + performance.now())));
+
+            streamTimerRef.current = setTimeout(scheduleLoop, delayMs);
+        };
+
+        setIsStreaming(true);
+
+        if (nowEpochMs >= streamOriginEpochMs) {
+            scheduleLoop();
+        } else {
+            const initialDelayMs = Math.max(0, Math.ceil(streamOriginEpochMs - nowEpochMs));
+            streamTimerRef.current = setTimeout(scheduleLoop, initialDelayMs);
+        }
 
         return {
-            started: true,
+            started            : true,
             hz,
             updatesPerSec,
+            streamOriginEpochMs: Math.round(streamOriginEpochMs * 1000) / 1000,
             adapterMode
         };
     }, [buildReplacementRows, notifyIfDrained, queryConfig.adapterMode, queryConfig.rows]);
@@ -524,8 +565,9 @@ function App() {
         };
 
         return () => {
+            streamActiveRef.current = false;
             if (streamTimerRef.current !== null) {
-                clearInterval(streamTimerRef.current);
+                clearTimeout(streamTimerRef.current);
                 streamTimerRef.current = null;
             }
         };

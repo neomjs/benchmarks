@@ -44,10 +44,11 @@ export const lastnames = Object.freeze([
 /**
  * Deterministic landmark IDs for the default 50,000 x 50 paired dataset:
  * - 1: row 0 (top of grid, Carol)
- * - 13: first row matching firstname="Amanda" (active filter target)
- * - 5001, 15001, 25001, 35001: scroll-stop sentinel rows
+ * - 13: row 12 unfiltered and row 0 under firstname="Amanda" filter
+ * - 743: row 12 under firstname="Amanda" filter (stays visible during filtered wheel steps)
+ * - 5001, 15001, 25001, 35001: deep scroll-stop sentinel rows
  */
-export const defaultPinnedTargetIds = Object.freeze([1, 13, 5001, 15001, 25001, 35001]);
+export const defaultPinnedTargetIds = Object.freeze([1, 13, 743, 5001, 15001, 25001, 35001]);
 
 /**
  * Empirical queued unmounted writes control specification.
@@ -720,74 +721,5 @@ export async function executeControlReplay({
         mismatches           : evaluation.mismatches,
         keyValues            : actualByKey,
         expectedFinalByKey   : schedule.expectedFinalByKey
-    };
-}
-
-/**
- * @summary Computes exact quantile (`0..1`, e.g. `0.95`) over a numeric sample array using nearest-rank interpolation.
- * @param {Number[]} values
- * @param {Number} quantile
- * @returns {Number|null}
- */
-export function computePercentile(values, quantile) {
-    if (!Array.isArray(values) || values.length === 0) {
-        return null;
-    }
-
-    const sorted = [...values].sort((a, b) => a - b),
-          index  = Math.min(sorted.length - 1, Math.max(0, Math.ceil(quantile * sorted.length) - 1));
-
-    return Math.round(sorted[index] * 100) / 100;
-}
-
-/**
- * @summary Summarizes a series of RAF frame intervals (`ms`), Long Tasks, and update-to-paint latency samples.
- * @param {Object} raw
- * @param {Number[]} raw.frameIntervalsMs
- * @param {Number[]} [raw.longTaskDurationsMs=[]]
- * @param {Number[]} [raw.updateToPaintLatenciesMs=[]]
- * @param {Number} [raw.droppedFrameThresholdMs=33.3]
- * @returns {Object}
- */
-export function summarizeStreamMetrics({
-    frameIntervalsMs         = [],
-    longTaskDurationsMs      = [],
-    updateToPaintLatenciesMs = [],
-    droppedFrameThresholdMs  = 33.3
-} = {}) {
-    const totalFrameDurationMs = frameIntervalsMs.reduce((sum, dt) => sum + dt, 0),
-          averageFps           = totalFrameDurationMs > 0
-              ? Math.round((frameIntervalsMs.length / (totalFrameDurationMs / 1000)) * 100) / 100
-              : 0,
-          droppedFrames        = frameIntervalsMs.filter(dt => dt > droppedFrameThresholdMs).length,
-          droppedFramePct      = frameIntervalsMs.length > 0
-              ? Math.round((droppedFrames / frameIntervalsMs.length) * 10000) / 100
-              : 0,
-          longTaskTbtMs        = Math.round(
-              longTaskDurationsMs.reduce((sum, d) => sum + Math.max(0, d - 50), 0) * 100
-          ) / 100,
-          maxLongTaskMs        = longTaskDurationsMs.length > 0
-              ? Math.round(Math.max(...longTaskDurationsMs) * 100) / 100
-              : 0;
-
-    return {
-        frameCount            : frameIntervalsMs.length,
-        averageFps,
-        p50RafIntervalMs      : computePercentile(frameIntervalsMs, 0.5),
-        p95RafIntervalMs      : computePercentile(frameIntervalsMs, 0.95),
-        p99RafIntervalMs      : computePercentile(frameIntervalsMs, 0.99),
-        maxRafIntervalMs      : frameIntervalsMs.length > 0 ? Math.round(Math.max(...frameIntervalsMs) * 100) / 100 : null,
-        droppedFrameThresholdMs,
-        droppedFrames,
-        droppedFramePct,
-        longTaskCount         : longTaskDurationsMs.length,
-        longTaskTotalBlockMs  : longTaskTbtMs,
-        maxLongTaskMs,
-        updateToPaintSamples  : updateToPaintLatenciesMs.length,
-        updateToPaintP50Ms    : computePercentile(updateToPaintLatenciesMs, 0.5),
-        updateToPaintP95Ms    : computePercentile(updateToPaintLatenciesMs, 0.95),
-        updateToPaintMaxMs    : updateToPaintLatenciesMs.length > 0
-            ? Math.round(Math.max(...updateToPaintLatenciesMs) * 100) / 100
-            : null
     };
 }

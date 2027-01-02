@@ -18,10 +18,11 @@ import {
     datasetRecipeVersion,
     decodeStreamTickFromNumber7,
     defaultColumns,
+    defaultPinnedTargetIds,
     defaultRows,
+    defaultSeedOffset,
     queuedWriteControl,
-    replayInterventions,
-    summarizeStreamMetrics
+    replayInterventions
 } from '../../apps/suites/shared/liveStream/streamGenerator.mjs';
 import {
     assertMatchingFrameworkVersions,
@@ -30,14 +31,21 @@ import {
     writeReceipt
 } from '../utils/receipt-writer.mjs';
 import {createStaticServer} from '../utils/static-server.mjs';
+import {buildAlternatingOrder} from '../utils/stats.mjs';
 import {
-    buildAlternatingOrder,
-    pairedComparisonSummary
-} from '../utils/stats.mjs';
-import {
+    LIVE_STREAM_PHASE_NAMES,
+    buildLiveStreamMetrics,
+    buildLiveStreamPhaseSchedule,
     buildLiveStreamReceipt,
+    buildStreamPhaseOffsets,
     checkLiveStreamQuietHost,
-    resolveLiveStreamRunConfig
+    computeTickToPaintLatencies,
+    computeVisibleRowUpdateStats,
+    evaluatePhaseStepParity,
+    evaluateThroughputCheck,
+    resolveLiveStreamRunConfig,
+    summarizeStreamAccounting,
+    summarizeStreamMetrics
 } from './live-stream-receipt.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -391,23 +399,30 @@ async function checkRowUnmounted(page, arm, rowIndex, id, recordId = null) {
 
 /**
  * @summary Installs a lightweight Main-Thread telemetry probe capturing RAF frame intervals (`ms`),
- * W3C Long Tasks, and sampled DOM visibility observations of streaming sentinel cells paired with
- * `requestAnimationFrame` paint-opportunity epoch timestamps.
- * @param {'neo'|'react'} arm
+ * W3C Long Tasks, live viewport visible row-ID snapshots, and pre-paint DOM sentinel tick observations
+ * triggered via a `ResizeObserver` pulse element that runs after all `requestAnimationFrame` callbacks
+ * and layout for each frame, right before paint.
+ * @param {{arm: 'neo'|'react', sentinelIds: String[]}} config
  */
-function installLiveStreamProbeInBrowser(arm) {
-    const sentinelRowIds      = new Set(['1', '13', '5001', '15001', '25001', '35001']);
+function installLiveStreamProbeInBrowser({arm, sentinelIds}) {
+    const sentinelRowIds      = new Set(sentinelIds);
     const frameIntervalsMs    = [];
     const longTaskDurationsMs = [];
-    const visibleTickSamples  = [];
-    const lastSeenTickByCell  = new Map();
+    const shownFrames         = [];
+    const visibleRowSnapshots = [];
     const seenTicks           = new Set();
+    const observedSentinels   = new Set();
 
-    let rafId     = null,
-        lastRafMs = null,
-        running   = false,
-        observer  = null,
-        ltObs     = null;
+    let rafId            = null,
+        lastRafMs        = null,
+        frameAt          = 0,
+        running          = false,
+        highestShownTick = 0,
+        lastVisibleSig   = '',
+        pulseEl          = null,
+        resizeObserver   = null,
+        observer         = null,
+        ltObs            = null;
 
     const parseTick = (text) => {
         const value = Number(text);
@@ -421,22 +436,39 @@ function installLiveStreamProbeInBrowser(arm) {
            document.querySelector('.ag-grid-viewport') ||
            document.querySelector('.ag-body-vertical-scroll-viewport'));
 
-    const sampleVisibleSentinelCells = (paintEpochMs) => {
+    const sampleVisibleFrame = (paintEpochMs, {recordTicks = true} = {}) => {
         const scroller = findScroller();
         if (!scroller) return;
 
-        const vr   = scroller.getBoundingClientRect(),
-              rows = arm === 'neo'
+        const vr                 = scroller.getBoundingClientRect(),
+              rows               = arm === 'neo'
                   ? document.querySelectorAll('.neo-grid-row[data-row-id]')
-                  : document.querySelectorAll('.ag-row[row-index]');
+                  : document.querySelectorAll('.ag-row[row-index]'),
+              visibleIds         = [],
+              frameSentinelTicks = [];
 
         for (const row of rows) {
+            const rr       = row.getBoundingClientRect(),
+                  visibleH = Math.min(rr.bottom, vr.bottom) - Math.max(rr.top, vr.top);
+
+            if (visibleH < 8) continue;
+
             const idCell = arm === 'neo'
                 ? row.querySelector('.neo-grid-cell[data-field="id"]')
                 : row.querySelector('.ag-cell[col-id="id"]');
 
-            const rowKey = idCell ? idCell.textContent.trim() : (arm === 'react' ? row.getAttribute('row-id') : null);
-            if (!rowKey || !sentinelRowIds.has(rowKey)) continue;
+            const rowKey = arm === 'react'
+                ? (row.getAttribute('row-id') || idCell?.textContent.trim() || null)
+                : (idCell ? idCell.textContent.trim() : null);
+
+            if (!rowKey) continue;
+
+            const numericId = Number(rowKey);
+            if (Number.isInteger(numericId)) {
+                visibleIds.push(numericId);
+            }
+
+            if (!recordTicks || !sentinelRowIds.has(rowKey)) continue;
 
             const n7Cell = arm === 'neo'
                 ? row.querySelector('.neo-grid-cell[data-field="number7"]')
@@ -444,26 +476,45 @@ function installLiveStreamProbeInBrowser(arm) {
 
             if (!n7Cell) continue;
 
-            const cr       = n7Cell.getBoundingClientRect(),
-                  visibleH = Math.min(cr.bottom, vr.bottom) - Math.max(cr.top, vr.top),
-                  visibleW = Math.min(cr.right, vr.right) - Math.max(cr.left, vr.left);
+            const cr        = n7Cell.getBoundingClientRect(),
+                  cellVisH  = Math.min(cr.bottom, vr.bottom) - Math.max(cr.top, vr.top),
+                  cellVisW  = Math.min(cr.right, vr.right) - Math.max(cr.left, vr.left);
 
-            if (visibleH < 8 || visibleW < 8) continue;
+            if (cellVisH < 8 || cellVisW < 8) continue;
 
-            const rawText = n7Cell.textContent.trim(),
-                  tickId  = parseTick(rawText);
-
+            const tickId = parseTick(n7Cell.textContent.trim());
             if (tickId === null) continue;
 
-            const prevTick = lastSeenTickByCell.get(rowKey);
-            if (prevTick !== tickId) {
-                lastSeenTickByCell.set(rowKey, tickId);
-                seenTicks.add(tickId);
-                visibleTickSamples.push({
-                    rowKey,
-                    tickId,
-                    renderedValue: Number(rawText),
-                    paintEpochMs
+            observedSentinels.add(rowKey);
+            seenTicks.add(tickId);
+            frameSentinelTicks.push(tickId);
+        }
+
+        if (visibleIds.length > 0) {
+            visibleIds.sort((a, b) => a - b);
+            const sig = visibleIds.join(',');
+            if (sig !== lastVisibleSig) {
+                lastVisibleSig = sig;
+                visibleRowSnapshots.push({
+                    at : Math.round(paintEpochMs * 1000) / 1000,
+                    ids: visibleIds
+                });
+            }
+        }
+
+        if (recordTicks && frameSentinelTicks.length > 0) {
+            let minTick = frameSentinelTicks[0];
+            for (let i = 1; i < frameSentinelTicks.length; i++) {
+                if (frameSentinelTicks[i] < minTick) {
+                    minTick = frameSentinelTicks[i];
+                }
+            }
+
+            if (minTick > highestShownTick) {
+                highestShownTick = minTick;
+                shownFrames.push({
+                    tickId: minTick,
+                    at    : Math.round(paintEpochMs * 1000) / 1000
                 });
             }
         }
@@ -475,7 +526,10 @@ function installLiveStreamProbeInBrowser(arm) {
             frameIntervalsMs.push(Math.round((now - lastRafMs) * 1000) / 1000);
         }
         lastRafMs = now;
-        sampleVisibleSentinelCells(performance.timeOrigin + performance.now());
+        frameAt   = performance.timeOrigin + performance.now();
+        if (pulseEl) {
+            pulseEl.style.width = pulseEl.style.width === '1px' ? '2px' : '1px';
+        }
         rafId = requestAnimationFrame(rafLoop);
     };
 
@@ -483,6 +537,18 @@ function installLiveStreamProbeInBrowser(arm) {
         start() {
             running   = true;
             lastRafMs = null;
+            frameAt   = 0;
+
+            sampleVisibleFrame(performance.timeOrigin + performance.now(), {recordTicks: false});
+
+            pulseEl = document.body.appendChild(document.createElement('div'));
+            pulseEl.style.cssText = 'position:fixed;left:0;top:0;height:1px;width:1px;visibility:hidden';
+            resizeObserver = new ResizeObserver(() => {
+                if (!running || !frameAt) return;
+                frameAt = 0;
+                sampleVisibleFrame(performance.timeOrigin + performance.now(), {recordTicks: true});
+            });
+            resizeObserver.observe(pulseEl);
 
             if (typeof PerformanceObserver !== 'undefined' &&
                 PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
@@ -507,9 +573,19 @@ function installLiveStreamProbeInBrowser(arm) {
 
         stop() {
             running = false;
+            frameAt = 0;
+
             if (rafId !== null) {
                 cancelAnimationFrame(rafId);
                 rafId = null;
+            }
+            if (resizeObserver) {
+                resizeObserver.disconnect();
+                resizeObserver = null;
+            }
+            if (pulseEl) {
+                pulseEl.remove();
+                pulseEl = null;
             }
             if (ltObs) {
                 for (const entry of ltObs.takeRecords()) {
@@ -526,42 +602,16 @@ function installLiveStreamProbeInBrowser(arm) {
             return {
                 frameIntervalsMs,
                 longTaskDurationsMs,
-                visibleTickSamples,
+                shownFrames,
+                visibleRowSnapshots,
                 distinctVisibleTicksObserved: seenTicks.size,
-                observedSentinelRowKeys     : Array.from(lastSeenTickByCell.keys()),
+                observedSentinelRowKeys     : Array.from(observedSentinels),
                 domMutationCallbacks        : window.__liveStreamBenchmarkProbe.domMutationCallbacks
             };
         },
 
         domMutationCallbacks: 0
     };
-}
-
-/**
- * @summary Joins sampled visible DOM tick observations with adapter tick submission timestamps to compute
- * update-to-paint latencies (clamping tiny sub-millisecond cross-realm clock noise at `>= 0`).
- * @param {Object[]} visibleTickSamples
- * @param {Object[]} tickTimestamps
- * @returns {Number[]}
- */
-function computeUpdateToPaintLatencies(visibleTickSamples, tickTimestamps) {
-    const submittedByTick = new Map();
-    for (const entry of tickTimestamps) {
-        submittedByTick.set(entry.tickId, entry.submittedAtEpochMs);
-    }
-
-    const latencies = [];
-    for (const sample of visibleTickSamples) {
-        const submittedAt = submittedByTick.get(sample.tickId);
-        if (typeof submittedAt === 'number') {
-            const delta = sample.paintEpochMs - submittedAt;
-            if (delta >= -2 && delta <= 2000) {
-                latencies.push(Math.max(0, Math.round(delta * 100) / 100));
-            }
-        }
-    }
-
-    return latencies;
 }
 
 /**
@@ -751,13 +801,15 @@ async function runDiscardedWarmup(page, arm, runConfig) {
 }
 
 /**
- * @summary Runs the continuous timed concurrent scroll + live filter sequence while the 60 Hz / 1,000 updates/sec
+ * @summary Runs the fixed four-phase concurrent scroll and live filter schedule while the 60 Hz / 1,000 updates/sec
  * stream is active on a production-built comparator inside a fresh Chromium browser process.
  * @param {Object} options
  * @param {'neo'|'react'} options.arm
  * @param {String} options.entryUrl
  * @param {Boolean} options.warmup
  * @param {Object} options.runConfig
+ * @param {Object} options.phaseSchedule
+ * @param {Number} options.startOffsetMs
  * @param {Object} options.expectedVersions
  * @returns {Promise<Object>}
  */
@@ -766,6 +818,8 @@ async function executeFreshBrowserArm({
     entryUrl,
     warmup,
     runConfig,
+    phaseSchedule,
+    startOffsetMs,
     expectedVersions
 }) {
     const browser        = await chromium.launch({headless: true});
@@ -803,23 +857,51 @@ async function executeFreshBrowserArm({
         expect(domParity.rowHeightPx).toBe(GRID_LAYOUT.rowHeight);
 
         const viewport = await getScrollViewportMetrics(page, arm);
-        await page.evaluate(installLiveStreamProbeInBrowser, arm);
+        await page.evaluate(installLiveStreamProbeInBrowser, {
+            arm,
+            sentinelIds: defaultPinnedTargetIds.map(String)
+        });
         await page.mouse.move(viewport.centerX, viewport.centerY);
 
         await page.evaluate(() => window.__liveStreamBenchmarkProbe.start());
 
-        const startWallMs = Date.now();
+        // Anchor tick 1 to a live display frame boundary + deterministic per-pair phase offset
+        const framePeriodMs      = 1000 / runConfig.hz;
+        const targetStartEpochMs = await page.evaluate(({offsetMs, periodMs}) => new Promise(resolve => {
+            requestAnimationFrame(() => {
+                const anchor = performance.timeOrigin + performance.now();
+                resolve(anchor + 2 * periodMs + offsetMs);
+            });
+        }), {offsetMs: startOffsetMs, periodMs: framePeriodMs});
+
         if (arm === 'neo') {
-            await page.evaluate(({hz, updatesPerSec}) => window.LiveStream.StreamController.startStream({hz, updatesPerSec}), {
-                hz           : runConfig.hz,
-                updatesPerSec: runConfig.updatesPerSec
-            });
+            await page.evaluate(
+                ({hz, updatesPerSec, targetStartEpochMs: originMs}) => window.LiveStream.StreamController.startStream({
+                    hz,
+                    updatesPerSec,
+                    targetStartEpochMs: originMs
+                }),
+                {hz: runConfig.hz, updatesPerSec: runConfig.updatesPerSec, targetStartEpochMs}
+            );
         } else {
-            await page.evaluate(({hz, updatesPerSec}) => window.__liveStreamHarness.startStream({hz, updatesPerSec}), {
-                hz           : runConfig.hz,
-                updatesPerSec: runConfig.updatesPerSec
-            });
+            await page.evaluate(
+                ({hz, updatesPerSec, targetStartEpochMs: originMs}) => window.__liveStreamHarness.startStream({
+                    hz,
+                    updatesPerSec,
+                    targetStartEpochMs: originMs
+                }),
+                {hz: runConfig.hz, updatesPerSec: runConfig.updatesPerSec, targetStartEpochMs}
+            );
         }
+
+        // Wait until the aligned start timestamp arrives before launching Phase 1
+        await page.evaluate((originMs) => new Promise(resolve => {
+            const waitMs = originMs - (performance.timeOrigin + performance.now());
+            if (waitMs <= 0) resolve();
+            else setTimeout(resolve, Math.ceil(waitMs));
+        }), targetStartEpochMs);
+
+        const startWallMs = Date.now();
 
         const setScrollRow = async (rowIndex) => {
             await page.evaluate(({arm, rowIndex, rowHeight}) => {
@@ -843,104 +925,108 @@ async function executeFreshBrowserArm({
             return page.evaluate((value) => window.__liveStreamHarness.setFilter({firstname: value}), firstname);
         };
 
-        const streamDurationMs = runConfig.durationMs;
-        const phaseEnd         = (fraction) => startWallMs + Math.round(streamDurationMs * fraction);
-        const sleepMs          = (ms) => page.waitForTimeout(Math.max(10, ms));
+        const sampleFilteredRow0 = async () => page.evaluate((armName) => {
+            const rowSelector = armName === 'neo' ? '.neo-grid-row[data-row-id="0"]' : '.ag-row[row-index="0"]',
+                  row         = document.querySelector(rowSelector);
+            if (!row) return null;
+            const fnCell = row.querySelector(armName === 'neo' ? '.neo-grid-cell[data-field="firstname"]' : '.ag-cell[col-id="firstname"]'),
+                  idCell = row.querySelector(armName === 'neo' ? '.neo-grid-cell[data-field="id"]' : '.ag-cell[col-id="id"]'),
+                  n7Cell = row.querySelector(armName === 'neo' ? '.neo-grid-cell[data-field="number7"]' : '.ag-cell[col-id="number7"]');
+            return {
+                id       : idCell ? Number(idCell.textContent.trim()) : null,
+                firstname: fnCell ? fnCell.textContent.trim() : null,
+                number7  : n7Cell ? Number(n7Cell.textContent.trim()) : null
+            };
+        }, arm);
 
-        // Phase 1 (0% – 25%): Top viewport streaming + smooth wheel scroll + landmark visits (0 -> 5000 -> 15000)
-        await sleepMs(350);
+        const phaseStepCounts = {
+            steadyTop      : 0,
+            rapidScrollDown: 0,
+            rapidScrollUp  : 0,
+            filterAndSettle: 0
+        };
 
-        let step = 0;
-        while (Date.now() < phaseEnd(0.15)) {
-            await page.mouse.wheel(0, 180);
-            await sleepMs(50);
-            step++;
-        }
-        await setScrollRow(5000);
-        await sleepMs(Math.min(300, Math.max(50, Math.round(streamDurationMs * 0.03))));
-        await setScrollRow(15000);
-        while (Date.now() < phaseEnd(0.25)) {
-            await sleepMs(50);
-        }
+        let filterApplied          = null,
+            filterCleared          = null,
+            filteredRenderedSample = null,
+            steadyTopEndEpochMs    = null;
 
-        // Phase 2 (25% – 55%): Continuous deep scroll sweeps across 15k -> 25k -> 35k -> 0 under active 60 Hz feed
-        const scrollStops = [15000, 20000, 25000, 30000, 35000, 25000, 15000, 5000, 0];
-        let stopIndex     = 0;
-        while (Date.now() < phaseEnd(0.55)) {
-            await setScrollRow(scrollStops[stopIndex % scrollStops.length]);
-            await page.mouse.wheel(0, (stopIndex % 2 === 0 ? 1 : -1) * 160);
-            stopIndex++;
-            await sleepMs(260);
-        }
+        for (const phaseName of LIVE_STREAM_PHASE_NAMES) {
+            const steps = phaseSchedule.phases[phaseName];
 
-        // Phase 3 (55% – 80%): Apply live Firstname='Amanda' filter during active 60 Hz streaming
-        const filterApplied = await setFilter('Amanda');
-        await setScrollRow(0);
-        await sleepMs(Math.min(350, Math.max(100, Math.round(streamDurationMs * 0.05))));
+            for (const step of steps) {
+                if (step.type === 'scrollToRow') {
+                    await setScrollRow(step.rowIndex);
+                } else if (step.type === 'wheel') {
+                    await page.mouse.wheel(0, step.deltaY);
+                } else if (step.type === 'setFilter') {
+                    const filterRes = await setFilter(step.firstname);
+                    if (step.firstname) {
+                        filterApplied = filterRes;
+                    } else {
+                        filterCleared = filterRes;
+                    }
+                    if (typeof step.scrollToRow === 'number') {
+                        await setScrollRow(step.scrollToRow);
+                    }
+                }
 
-        let filteredRenderedSample = null;
-        while (Date.now() < phaseEnd(0.80)) {
-            if (!filteredRenderedSample) {
-                filteredRenderedSample = await page.evaluate((arm) => {
-                    const rowSelector = arm === 'neo' ? '.neo-grid-row[data-row-id="0"]' : '.ag-row[row-index="0"]',
-                          row         = document.querySelector(rowSelector);
-                    if (!row) return null;
-                    const fnCell = row.querySelector(arm === 'neo' ? '.neo-grid-cell[data-field="firstname"]' : '.ag-cell[col-id="firstname"]'),
-                          idCell = row.querySelector(arm === 'neo' ? '.neo-grid-cell[data-field="id"]' : '.ag-cell[col-id="id"]'),
-                          n7Cell = row.querySelector(arm === 'neo' ? '.neo-grid-cell[data-field="number7"]' : '.ag-cell[col-id="number7"]');
-                    return {
-                        id       : idCell ? Number(idCell.textContent.trim()) : null,
-                        firstname: fnCell ? fnCell.textContent.trim() : null,
-                        number7  : n7Cell ? Number(n7Cell.textContent.trim()) : null
-                    };
-                }, arm);
+                await page.waitForTimeout(step.pauseMs);
+
+                if (step.sampleFilteredRow && !filteredRenderedSample) {
+                    filteredRenderedSample = await sampleFilteredRow0();
+                }
+
+                phaseStepCounts[phaseName]++;
             }
-            await page.mouse.wheel(0, 120);
-            await sleepMs(160);
-            await setScrollRow(0);
-            await sleepMs(160);
+
+            if (phaseName === 'steadyTop') {
+                steadyTopEndEpochMs = await page.evaluate(() => performance.timeOrigin + performance.now());
+            }
         }
 
-        // Phase 4 (80% – 100%): Clear filter, return to row 0, finish timed window with continuous scrolling
-        const filterCleared = await setFilter('');
-        await setScrollRow(0);
-        while (Date.now() < phaseEnd(1.0)) {
-            await page.mouse.wheel(0, 160);
-            await sleepMs(90);
-            await setScrollRow(0);
-            await sleepMs(90);
-        }
-
-        // Stop stream, capture stop/drain telemetry, then stop Main-Thread probe
+        // Stop stream, drain pending writes, allow final painted frames to land, then stop probe
         const streamTelemetry = arm === 'neo'
             ? await page.evaluate(() => window.LiveStream.StreamController.stopStream({}))
             : await page.evaluate(() => window.__liveStreamHarness.stopStream());
 
-        await waitAnimationFrames(page, 2);
+        await waitAnimationFrames(page, 3);
         const elapsedWallMs = Date.now() - startWallMs;
         const probe         = await page.evaluate(() => window.__liveStreamBenchmarkProbe.stop());
 
-        const updateToPaintLatenciesMs = computeUpdateToPaintLatencies(
-            probe.visibleTickSamples,
+        const tickAccounting = computeTickToPaintLatencies(
+            probe.shownFrames,
             streamTelemetry.tickTimestamps || []
         );
+
+        const visibleRowUpdates = computeVisibleRowUpdateStats({
+            tickTimestamps     : streamTelemetry.tickTimestamps || [],
+            visibleRowSnapshots: probe.visibleRowSnapshots || [],
+            amountRows         : defaultRows,
+            hz                 : runConfig.hz,
+            updatesPerSec      : runConfig.updatesPerSec,
+            seedOffset         : defaultSeedOffset,
+            pinnedTargetIds    : defaultPinnedTargetIds,
+            steadyTopEndEpochMs
+        });
 
         const metrics = summarizeStreamMetrics({
             frameIntervalsMs        : probe.frameIntervalsMs,
             longTaskDurationsMs     : probe.longTaskDurationsMs,
-            updateToPaintLatenciesMs,
+            updateToPaintLatenciesMs: tickAccounting.latenciesMs,
             droppedFrameThresholdMs : 33.3
         });
 
         const sampledDomVisibility = {
             distinctVisibleTicksObserved: probe.distinctVisibleTicksObserved,
-            visibleTickSampleCount      : probe.visibleTickSamples.length,
+            shownFrameCount             : probe.shownFrames.length,
             observedSentinelRowKeys     : probe.observedSentinelRowKeys,
             domMutationCallbacks        : probe.domMutationCallbacks,
             filteredRowSample           : filteredRenderedSample,
             filteredRowTickDecoded      : filteredRenderedSample ? decodeStreamTickFromNumber7(filteredRenderedSample.number7) : null
         };
 
+        const streamActiveMs = Math.max(1, streamTelemetry.streamActiveMs ?? elapsedWallMs);
         const streamDelivery = {
             expectedTickCount     : streamTelemetry.expectedTickCount,
             expectedUpdates       : streamTelemetry.expectedUpdates,
@@ -950,10 +1036,18 @@ async function executeFreshBrowserArm({
             storeEvents           : streamTelemetry.storeEvents,
             pendingAtStop         : streamTelemetry.pendingAtStop,
             pendingAfterDrain     : streamTelemetry.pendingAfterDrain,
-            effectiveUpdatesPerSec: Math.round((streamTelemetry.applied / (elapsedWallMs / 1000)) * 100) / 100
+            streamActiveMs,
+            effectiveUpdatesPerSec: Math.round((streamTelemetry.applied / (streamActiveMs / 1000)) * 100) / 100
         };
 
+        const totalStepsExecuted = LIVE_STREAM_PHASE_NAMES.reduce((sum, name) => sum + phaseStepCounts[name], 0);
+        phaseStepCounts.total    = totalStepsExecuted;
+
         expect(errors).toEqual([]);
+
+        for (const phaseName of LIVE_STREAM_PHASE_NAMES) {
+            expect(phaseStepCounts[phaseName]).toBe(phaseSchedule.expectedStepCounts[phaseName]);
+        }
 
         // Assert adapter delivery & drain accounting
         expect(streamDelivery.expectedUpdates).toBeGreaterThan(0);
@@ -961,10 +1055,11 @@ async function executeFreshBrowserArm({
         expect(streamDelivery.applied).toBe(streamDelivery.delivered);
         expect(streamDelivery.pendingAfterDrain).toBe(0);
 
-        // Assert target cell updates actually rendered in the DOM (distinct from adapter delivery)
-        expect(sampledDomVisibility.distinctVisibleTicksObserved).toBeGreaterThanOrEqual(5);
-        expect(sampledDomVisibility.visibleTickSampleCount).toBeGreaterThanOrEqual(5);
+        // Assert emitted ticks visibly reached the screen and were counted across 1..lastShown
+        expect(tickAccounting.renderedTicks).toBeGreaterThanOrEqual(5);
+        expect(tickAccounting.countedTicks).toBeGreaterThanOrEqual(5);
         expect(sampledDomVisibility.observedSentinelRowKeys.length).toBeGreaterThanOrEqual(2);
+        expect(visibleRowUpdates.visibleRowUpdateCount).toBeGreaterThan(0);
 
         // Assert live filter reduced and restored the 50,000-row dataset and rendered live filtered updates
         expect(filterApplied?.displayedRowCount).toBeGreaterThan(0);
@@ -976,14 +1071,18 @@ async function executeFreshBrowserArm({
 
         // Assert frame & latency metrics were recorded
         expect(metrics.frameCount).toBeGreaterThan(15);
+        expect(metrics.p50RafIntervalMs).not.toBeNull();
         expect(metrics.p95RafIntervalMs).not.toBeNull();
         expect(metrics.maxRafIntervalMs).not.toBeNull();
         expect(metrics.updateToPaintSamples).toBeGreaterThan(0);
+        expect(metrics.updateToPaintP50Ms).not.toBeNull();
+        expect(metrics.updateToPaintP95Ms).not.toBeNull();
 
         return {
             arm,
             browserVersion,
             url             : opened.url,
+            startOffsetMs,
             elapsedWallMs,
             config          : opened.config,
             topology        : opened.topology,
@@ -993,13 +1092,18 @@ async function executeFreshBrowserArm({
                 filteredRowCount: filterApplied?.displayedRowCount ?? null,
                 restoredRowCount: filterCleared?.displayedRowCount ?? null
             },
+            phaseStepCounts,
+            tickAccounting  : {
+                emittedTicks   : tickAccounting.emittedTicks,
+                lastShownTick  : tickAccounting.lastShownTick,
+                renderedTicks  : tickAccounting.renderedTicks,
+                renderedTickPct: tickAccounting.renderedTickPct,
+                countedTicks   : tickAccounting.countedTicks
+            },
+            visibleRowUpdates,
             metrics,
             sampledDomVisibility,
-            streamDelivery,
-            scrollPhasesExecuted: {
-                topWheelSteps  : step,
-                deepScrollStops: stopIndex
-            }
+            streamDelivery
         };
     } finally {
         if (page && !page.isClosed()) {
@@ -1245,23 +1349,29 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
         const loadBefore       = os.loadavg();
         const quietCheck       = checkLiveStreamQuietHost({runConfig, loadavg: loadBefore});
         const versions         = collectFrameworkVersions();
+        const phaseSchedule    = buildLiveStreamPhaseSchedule({durationMs: runConfig.durationMs});
+        const phaseOffsetsMs   = buildStreamPhaseOffsets(runConfig.pairs, runConfig.hz);
         const schedule         = buildAlternatingOrder(runConfig.pairs, {warmup: runConfig.warmup});
         const pairData         = Array.from({length: runConfig.pairs}, (_, idx) => ({
-            pair : idx + 1,
-            order: [],
-            neo  : null,
-            react: null
+            pair         : idx + 1,
+            startOffsetMs: phaseOffsetsMs[idx],
+            order        : [],
+            neo          : null,
+            react        : null
         }));
         const observedVersions = {neo: {}, react: {}};
 
         let browserVersion = null;
 
         for (const step of schedule) {
-            const runResult = await executeFreshBrowserArm({
+            const startOffsetMs = phaseOffsetsMs[step.pair - 1];
+            const runResult     = await executeFreshBrowserArm({
                 arm             : step.arm,
                 entryUrl        : getArmUrl(step.arm),
                 warmup          : step.warmup,
                 runConfig,
+                phaseSchedule,
+                startOffsetMs,
                 expectedVersions: versions
             });
 
@@ -1273,13 +1383,15 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
             bucket[step.arm] = runResult;
 
             console.log(
-                `[LiveStream][Pair ${step.pair}/${runConfig.pairs} #${step.runIndex}][${step.arm}] ` +
+                `[LiveStream][Pair ${step.pair}/${runConfig.pairs} #${step.runIndex} offset=${startOffsetMs}ms][${step.arm}] ` +
                 `TBT=${runResult.metrics.longTaskTotalBlockMs}ms ` +
                 `LT=${runResult.metrics.longTaskCount} ` +
-                `p95RAF=${runResult.metrics.p95RafIntervalMs}ms ` +
-                `maxRAF=${runResult.metrics.maxRafIntervalMs}ms ` +
+                `RAF(p50=${runResult.metrics.p50RafIntervalMs}ms, p95=${runResult.metrics.p95RafIntervalMs}ms, max=${runResult.metrics.maxRafIntervalMs}ms) ` +
                 `FPS=${runResult.metrics.averageFps} ` +
-                `u2pP95=${runResult.metrics.updateToPaintP95Ms}ms ` +
+                `tick2paint(p50=${runResult.metrics.updateToPaintP50Ms}ms, p95=${runResult.metrics.updateToPaintP95Ms}ms) ` +
+                `rendered=${runResult.tickAccounting.renderedTicks}/${runResult.tickAccounting.emittedTicks}(${runResult.tickAccounting.renderedTickPct}%) ` +
+                `visRowUpd=${runResult.visibleRowUpdates.visibleRowUpdatePct}%(top=${runResult.visibleRowUpdates.steadyTopVisibleRowUpdatePct}%) ` +
+                `steps=[${LIVE_STREAM_PHASE_NAMES.map(n => runResult.phaseStepCounts[n]).join(',')}] ` +
                 `parity=(rowH=${runResult.domParity.rowHeightPx}px, headerH=${runResult.domParity.headerHeightPx}px, visibleRows=${runResult.domParity.visibleRows})`
             );
         }
@@ -1287,69 +1399,10 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
         const loadAfter = os.loadavg();
         assertMatchingFrameworkVersions(versions, observedVersions);
 
-        const metricSpecs = [
-            {
-                label        : 'Long-Task Total Blocking Time',
-                unit         : 'ms',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.longTaskTotalBlockMs
-            },
-            {
-                label        : 'Long Tasks (>50ms)',
-                unit         : 'count',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.longTaskCount
-            },
-            {
-                label        : 'p95 RAF frame interval',
-                unit         : 'ms',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.p95RafIntervalMs
-            },
-            {
-                label        : 'Max RAF frame interval',
-                unit         : 'ms',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.maxRafIntervalMs
-            },
-            {
-                label        : 'Dropped frames (>33.3ms)',
-                unit         : '%',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.droppedFramePct
-            },
-            {
-                label        : 'Average FPS',
-                unit         : 'fps',
-                lowerIsBetter: false,
-                extract      : r => r.metrics.averageFps
-            },
-            {
-                label        : 'Update-to-paint latency (p95)',
-                unit         : 'ms',
-                lowerIsBetter: true,
-                extract      : r => r.metrics.updateToPaintP95Ms
-            },
-            {
-                label        : 'Effective throughput',
-                unit         : 'updates/s',
-                lowerIsBetter: false,
-                extract      : r => r.streamDelivery.effectiveUpdatesPerSec
-            }
-        ];
-
-        const metrics = metricSpecs.map(spec => pairedComparisonSummary(
-            pairData.map(p => ({
-                neo  : p.neo ? spec.extract(p.neo) : null,
-                react: p.react ? spec.extract(p.react) : null
-            })),
-            {
-                label        : spec.label,
-                unit         : spec.unit,
-                lowerIsBetter: spec.lowerIsBetter,
-                plannedPairs : runConfig.pairs
-            }
-        ));
+        const phaseSummary     = evaluatePhaseStepParity(pairData, phaseSchedule.expectedStepCounts);
+        const throughputCheck  = evaluateThroughputCheck(pairData, {targetUpdatesPerSec: runConfig.updatesPerSec});
+        const streamAccounting = summarizeStreamAccounting(pairData, phaseOffsetsMs);
+        const metrics          = buildLiveStreamMetrics(pairData, runConfig.pairs);
 
         const neoParity   = pairData[0].neo.domParity;
         const reactParity = pairData[0].react.domParity;
@@ -1368,6 +1421,10 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
             cwd       : repoRoot
         });
 
+        const phaseStepSummaryLine = LIVE_STREAM_PHASE_NAMES
+            .map(name => `${name}=${phaseSchedule.expectedStepCounts[name]}`)
+            .join(', ');
+
         const receipt = buildLiveStreamReceipt({
             pairs           : runConfig.pairs,
             warmup          : runConfig.warmup,
@@ -1383,8 +1440,15 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
             quietCheck,
             versions,
             observedVersions,
+            phaseSummary,
+            throughputCheck,
+            streamAccounting,
             notes           : [
-                `Dataset: ${defaultRows.toLocaleString('en-US')} × ${defaultColumns} deterministic rows (${datasetRecipeVersion}), ${runConfig.hz} Hz / ${runConfig.updatesPerSec.toLocaleString('en-US')} updates/sec for ${runConfig.durationMs}ms across ${runConfig.pairs} alternating fresh-browser pairs (warmup=${runConfig.warmup}).`,
+                `Dataset: ${defaultRows.toLocaleString('en-US')} × ${defaultColumns} deterministic rows (${datasetRecipeVersion}), ${runConfig.hz} Hz / ${runConfig.updatesPerSec.toLocaleString('en-US')} updates/sec across ${runConfig.pairs} alternating fresh-browser pairs (warmup=${runConfig.warmup}, frame phase offsets=[${phaseOffsetsMs.join(', ')}] ms, identical for Neo and React in each pair).`,
+                `Deterministic four-phase scroll schedule (${phaseSchedule.expectedStepCounts.total} steps, ${phaseSchedule.nominalDurationMs}ms nominal pauses): ${phaseStepSummaryLine}; Neo vs React step-count parity=${phaseSummary.matched ? 'MATCHED' : `MISMATCH (${phaseSummary.mismatches.join('; ')})`}.`,
+                `Tick-to-paint measurement: ResizeObserver pulse reads visible sentinel cells after all rAF callbacks and layout right before paint, counting every emitted tick 1..lastShown from scheduled due(id) to the first painted frame with tickId >= id. Emitted ticks reaching screen (median): Neo ${streamAccounting.neo.renderedTicksMedian}/${streamAccounting.neo.emittedTicksMedian} (${streamAccounting.neo.renderedTickPctMedian}%), React ${streamAccounting.react.renderedTicksMedian}/${streamAccounting.react.emittedTicksMedian} (${streamAccounting.react.renderedTickPctMedian}%).`,
+                `Visible-row update share (median): Neo ${streamAccounting.neo.visibleRowUpdateCountMedian} updates on visible rows (${streamAccounting.neo.visibleRowUpdatePctMedian}% overall, ${streamAccounting.neo.steadyTopVisibleRowUpdatePctMedian}% at steady top); React ${streamAccounting.react.visibleRowUpdateCountMedian} updates on visible rows (${streamAccounting.react.visibleRowUpdatePctMedian}% overall, ${streamAccounting.react.steadyTopVisibleRowUpdatePctMedian}% at steady top).`,
+                `Fixed-rate throughput check (pass/fail, not scored): ${throughputCheck.passed ? 'PASS' : 'FAIL'} (target ${throughputCheck.targetUpdatesPerSec} updates/s, floor >= ${throughputCheck.minRequiredUpdatesPerSec} updates/s; Neo ${throughputCheck.neo.passed ? 'PASS' : 'FAIL'} at median ${throughputCheck.neo.medianUpdatesPerSec} updates/s, React ${throughputCheck.react.passed ? 'PASS' : 'FAIL'} at median ${throughputCheck.react.medianUpdatesPerSec} updates/s).`,
                 `Viewport & DOM parity (${VIEWPORT.width}x${VIEWPORT.height}): Neo rowHeight=${neoParity.rowHeightPx}px, headerHeight=${neoParity.headerHeightPx}px, visibleRows=${neoParity.visibleRows}; React rowHeight=${reactParity.rowHeightPx}px, headerHeight=${reactParity.headerHeightPx}px, visibleRows=${reactParity.visibleRows}.`,
                 'Correctness controls (queued unmounted writes + negative stale-node control + 4-arm delivery-vs-supersession replay) execute in a strictly separated test block and never contribute to timed benchmark metrics.'
             ]
@@ -1392,8 +1456,11 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
 
         const written = writeReceipt(runConfig.outputDir, receipt, {basename: 'live-stream-receipt'});
 
-        details.pairs        = pairData;
-        details.receiptFiles = {
+        details.phaseSummary     = phaseSummary;
+        details.throughputCheck  = throughputCheck;
+        details.streamAccounting = streamAccounting;
+        details.pairs            = pairData;
+        details.receiptFiles     = {
             ...written,
             detailsPath
         };
@@ -1404,6 +1471,15 @@ test.describe('60 Hz Live-Stream Ticker + Concurrent Scroll Benchmark (shared fl
             {description: detailsPath,      type: 'liveStreamDetailsJson'}
         );
 
+        for (const p of pairData) {
+            for (const phaseName of LIVE_STREAM_PHASE_NAMES) {
+                expect(p.neo.phaseStepCounts[phaseName]).toBe(phaseSchedule.expectedStepCounts[phaseName]);
+                expect(p.react.phaseStepCounts[phaseName]).toBe(phaseSchedule.expectedStepCounts[phaseName]);
+                expect(p.neo.phaseStepCounts[phaseName]).toBe(p.react.phaseStepCounts[phaseName]);
+            }
+        }
+        expect(phaseSummary.matched).toBe(true);
+        expect(throughputCheck.passed).toBe(true);
         expect(receipt.parity.rowHeightMatched).toBe(true);
         expect(receipt.parity.visibleRowsMatched).toBe(true);
         expect(receipt.parity.parityMatched).toBe(true);
