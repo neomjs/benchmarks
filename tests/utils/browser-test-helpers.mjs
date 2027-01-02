@@ -607,3 +607,74 @@ export const installWorkerMessageProbeInBrowser = () => {
         };
     };
 };
+
+/**
+ * @summary Installs an idempotent `requestAnimationFrame` frame tracker and post-paint timestamp helper
+ * (`stampAfterPaint`) on a browser `window` (or mock target in Node tests). Tracks whether execution is
+ * currently inside a `requestAnimationFrame` callback or its trailing microtasks (such as `MutationObserver`
+ * callbacks), then stamps completion via a `MessageChannel` task queued right after the current frame paints
+ * (`inFrame === true`) or right after the next animation frame paints (`inFrame === false`).
+ * @param {Object} [target=globalThis]
+ * @returns {Boolean}
+ */
+export const installAfterPaintStampInBrowser = (target = globalThis) => {
+    const win = target || globalThis;
+
+    if (win.__neoAfterPaintInstalled === true) {
+        return true;
+    }
+
+    const nativeFrame = win.requestAnimationFrame;
+    if (typeof nativeFrame !== 'function') {
+        throw new TypeError('installAfterPaintStampInBrowser requires requestAnimationFrame on target.');
+    }
+
+    const scheduleMicrotask = typeof win.queueMicrotask === 'function'
+        ? win.queueMicrotask.bind(win)
+        : queueMicrotask;
+    const ChannelCtor = win.MessageChannel || MessageChannel;
+    const perf        = win.performance || performance;
+
+    let inFrame = false;
+
+    win.requestAnimationFrame = callback => nativeFrame.call(win, now => {
+        inFrame = true;
+        try {
+            return callback(now);
+        } finally {
+            scheduleMicrotask(() => {
+                inFrame = false;
+            });
+        }
+    });
+
+    win.isInAnimationFrame = () => inFrame;
+
+    win.stampAfterPaint = (domValidEpochMs = perf.timeOrigin + perf.now()) => {
+        const wasInFrame = inFrame;
+        return new Promise(resolve => {
+            const afterPaint = () => {
+                const {port1, port2} = new ChannelCtor();
+                port1.onmessage = () => {
+                    port1.close?.();
+                    port2.close?.();
+                    resolve({
+                        domValidEpochMs,
+                        paintEpochMs: perf.timeOrigin + perf.now(),
+                        wasInFrame
+                    });
+                };
+                port2.postMessage(null);
+            };
+
+            if (wasInFrame) {
+                afterPaint();
+            } else {
+                nativeFrame.call(win, afterPaint);
+            }
+        });
+    };
+
+    win.__neoAfterPaintInstalled = true;
+    return true;
+};

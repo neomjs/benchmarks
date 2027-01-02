@@ -299,3 +299,70 @@ CANVAS_GRID_PAIRS=1 CANVAS_GRID_ALLOW_BUSY_HOST=1 npm run test:canvas-grid
 - **Negative-control falsifiers:** verifies that both an opaque DOM cover over the canvas and a frozen draw state (`setFrozen({frozen: true})`) produce `distinctVisibleHashes === 1` and fail the visibility/motion gate even while worker `rAF` continues ticking at ~60 Hz.
 - **Honest paired receipts:** written via `writeReceipt` to `test-results-data/canvas-grid/canvas-grid-receipt.json` and `test-results-data/canvas-grid/canvas-grid-receipt.md` (gitignored; override directory with `CANVAS_GRID_OUTPUT_DIR`), reporting both Neo wins and Neo losses side by side in the opening summary and primary table alongside full machine, browser, commit, framework version, parity, and host-load provenance.
 
+## 6. Multi-Window Shared-State Sync Benchmark (`SharedWorker` vs `BroadcastChannel`)
+
+This suite runs on the shared benchmark floor (`tests/utils/static-server.mjs`, `tests/utils/stats.mjs`, `tests/utils/receipt-writer.mjs`, `tests/utils/browser-test-helpers.mjs`, `tests/utils/cdp-heap-helpers.mjs`, `apps/suites/neo/`, and `apps/suites/react/`). It compares two production-built two-window comparators sharing an identical deterministic **50,000-row** dataset and locked `32px` row / `36px` header / `48px` toolbar geometry (`apps/suites/shared/multiWindow/dataset.mjs`):
+
+- **Neo.mjs (`apps/suites/neo/apps/multiwindow/`)**: `neo.mjs@14.3.0` (`dist/production`, `useSharedWorkers: true`, `useVdomWorker: false`), hosting a single Turbo Mode `Neo.data.Store` (`autoInitRecords: false`) inside the App `SharedWorker` bound directly to Window 1 (Master Grid) and Window 2 (live Detail/Summary Grid).
+- **React + AG Grid (`apps/suites/react/apps/multiWindow/`)**: React `19.1.1` + AG Grid Community `36.2.0` + Vite `7.1.2` (`vite build`, `animateRows={false}`, explicit `rowHeight={32}`, `headerHeight={36}`, `getRowId`, single batched `applyTransaction({ update })`), synchronizing single-row edits, 1,000-row bulk batches, filters, and sorts over a **post-first, delta-batched `BroadcastChannel`** (Window 1 posts to `BroadcastChannel` before updating its own AG Grid/React state so Window 2 starts immediately, and reads `api.getDisplayedRowCount()` on filter rather than rescanning the backing array).
+
+> **Scope note:** This suite compares Neo.mjs's `SharedWorker` shared-store architecture specifically against the React + AG Grid + delta-batched `BroadcastChannel` pattern rather than claiming React universally cannot use `SharedWorker` architectures.
+
+### Install and Build Both Production Comparators
+
+```bash
+npm --prefix apps/suites/neo ci
+npm --prefix apps/suites/react ci
+npm run build:multi-window
+```
+
+Or build each shared suite workspace independently:
+
+```bash
+npm run build:suites:neo
+npm run build:suites:react
+```
+
+### Run Contracts and Paired Multi-Window Suite
+
+Fast contract verification (no browser required):
+
+```bash
+npm run test:shared-floor
+npm run test:multi-window:contracts
+```
+
+Publishable paired multi-window benchmark (5 alternating pairs across both window arrangements, fresh Chromium browser per arm/arrangement, warm-up enabled, quiet-host guard refusing 1-minute load average `> 4`):
+
+```bash
+npm run test:multi-window
+```
+
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the suite's publication conditions (at least 5 complete pairs, warm-up enabled, and 1-minute host load average `<= 4` as well as within any stricter `MULTI_WINDOW_MAX_LOAD`) are not met:
+
+```bash
+MULTI_WINDOW_PAIRS=1 MULTI_WINDOW_ALLOW_BUSY_HOST=1 npm run test:multi-window
+```
+
+`tests/suites/multi-window.spec.mjs` serves both production bundles via `tests/utils/static-server.mjs` under `tests/suites/playwright.config.mjs` (`--project=chromium-prod --workers=1 --retries=0`) and enforces:
+
+- **Two symmetric window arrangements on both arms:** every alternating pair benchmarks both:
+  1. **Popup (`window.open`, same-process):** Window 1 opens Window 2 through its `Open Detail Window` button (`window.opener` retained), placing both pages in a shared renderer V8 isolate (`pagesShareIsolate === true`).
+  2. **Independent window (direct URL, separate-process):** Window 2 is opened directly by its own URL via `context.newPage()` inside the same `BrowserContext` (no `window.opener`), verified via CDP `Runtime.getIsolateId` to run in a distinct renderer process / V8 isolate (`pagesShareIsolate === false`) while keeping same-origin `SharedWorker` and `BroadcastChannel` delivery active.
+- **Unified frame-end post-paint clock (`installAfterPaintStampInBrowser`):** wraps `window.requestAnimationFrame` via `context.addInitScript` to track whether a DOM validity observation fires inside an animation frame callback (and its trailing microtasks, such as Neo's rAF-scheduled `renderFrame` + `MutationObserver`) or inside a normal task (such as React's `BroadcastChannel.onmessage`). When `inFrame === true`, `stampAfterPaint()` queues a `MessageChannel` task directly to stamp immediately after the current frame paints; when `inFrame === false`, it waits for the upcoming animation frame and then stamps via `MessageChannel` immediately after that frame paints. All four actions (`single-row edit`, `bulk 1,000-row edit`, `filter ALL -> EMEA`, `sort id:ASC -> notional:DESC`) use this unified post-paint end-of-clock.
+- **Alternating fresh browsers & warm-up:** executes `buildAlternatingOrder(pairs, {warmup})` (default 5 pairs: Neo→React, React→Neo, …; alternating arrangement order across pairs), launching a fresh Chromium browser process (`1280×800` per window, `document.hidden === false` verified on both windows) per arm and arrangement with one discarded warm-up iteration per scenario.
+- **Measured DOM parity & pinned framework provenance:** measures live DOM `rowHeightPx` (`32px`) and `visibleRows` on both Window 1 (Master) and Window 2 (Detail) across both arrangements, verifies runtime framework versions (`neo.mjs`, `react`, `ag-grid-community`) against locked workspace versions via `assertMatchingFrameworkVersions`, and gates `publishable` through `buildReceipt({..., publicationPolicy: MULTI_WINDOW_PUBLICATION_POLICY})`.
+- **Single-row-per-question honest receipts under `test-results/`:** written via `writeReceipt` to `test-results/multi-window/multi-window-receipt.json`, `test-results/multi-window/multi-window-receipt.md`, and `test-results/multi-window/multi-window-details.json` (gitignored; override directory with `MULTI_WINDOW_OUTPUT_DIR`). The primary receipt table counts each distinct question once per arrangement (four post-paint latencies + one settled post-GC deduplicated JS heap × two arrangements = 10 rows); secondary diagnostics (DOM-valid sub-timings, Long Task blocking, per-window max RAF deltas, unforced heap checkpoints, and per-isolate breakdowns) live in `multi-window-details.json`.
+
+### Isolate-Deduplicated CDP JS Heap Methodology
+
+Two same-origin popup windows opened via `window.open()` in Chromium share one renderer V8 isolate (`pagesShareIsolate: true`), whereas two independent windows opened directly by URL run in separate renderer V8 isolates (`pagesShareIsolate: false`), and a `SharedWorker` executes in its own V8 isolate. Naively summing `Performance.getMetrics` across pages double-counts shared renderer isolates and misses `SharedWorker` isolates completely.
+
+Instead, `tests/utils/cdp-heap-helpers.mjs` uses Chromium CDP (`browser.newBrowserCDPSession()`, `Target.getTargets`, `Target.attachToTarget`) scoped strictly to the test `BrowserContext` to:
+
+1. Enumerate every same-context `page`, `shared_worker`, `worker`, and `service_worker` target for the comparator's origin.
+2. Collect `Runtime.getIsolateId` and `Runtime.getHeapUsage` (`usedSize`, `totalSize`) per target across explicit phases (`initial_two_window_unforced`, `post_workload_unforced`, and `post_workload_settled_gc` after 2× `HeapProfiler.collectGarbage` per distinct isolate).
+3. Deduplicate heap totals strictly by `Runtime.getIsolateId` (never by target ID), preserving all raw per-target observations and read-span skew. Missing targets or missing isolate IDs mark the checkpoint `complete: false` with `null` totals rather than `0`.
+4. Detach every attached CDP target session and the browser CDP session **before** closing native pages so Chromium's `SharedWorker` teardown never hangs.
+
+These figures measure **V8 JS heap only** (`Runtime.getHeapUsage`), which is distinct from external TypedArray/ArrayBuffer/Wasm backing stores, Blink native DOM memory, and OS total process RSS.

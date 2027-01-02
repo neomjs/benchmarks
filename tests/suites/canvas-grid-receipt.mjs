@@ -2,7 +2,10 @@ import os from 'node:os';
 import {
     assertQuietHost,
     buildReceipt,
-    DEFAULT_MAX_LOAD
+    DEFAULT_MAX_LOAD,
+    isTruthyEnv,
+    parsePositiveIntEnv,
+    parsePositiveNumberEnv
 } from '../utils/receipt-writer.mjs';
 
 /**
@@ -25,38 +28,6 @@ export const CANVAS_GRID_PUBLICATION_POLICY = Object.freeze({
 });
 
 /**
- * @summary Parses a positive integer environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
- */
-function parsePositiveIntEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        throw new RangeError(`${name} must be a positive integer, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
- * @summary Parses a positive finite numeric environment override with a default fallback.
- * @param {String|undefined} raw
- * @param {Number} fallback
- * @param {String} name
- * @returns {Number}
- */
-function parsePositiveNumberEnv(raw, fallback, name) {
-    if (raw === undefined || raw === '') return fallback;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new RangeError(`${name} must be a positive finite number, got "${raw}".`);
-    }
-    return parsed;
-}
-
-/**
  * @summary Resolves paired run parameters from environment overrides using publication-compliant defaults.
  * Exploratory overrides remain runnable without altering `CANVAS_GRID_PUBLICATION_POLICY`.
  * @param {Object} [env=process.env]
@@ -67,8 +38,7 @@ export function resolveCanvasGridRunConfig(env = process.env) {
     const warmupRaw     = env.CANVAS_GRID_WARMUP?.trim().toLowerCase();
     const warmup        = warmupRaw === undefined || warmupRaw === '' ? true : !['0', 'false', 'no'].includes(warmupRaw);
     const maxLoad       = parsePositiveNumberEnv(env.CANVAS_GRID_MAX_LOAD, CANVAS_GRID_PUBLICATION_POLICY.maxLoad, 'CANVAS_GRID_MAX_LOAD');
-    const busyRaw       = env.CANVAS_GRID_ALLOW_BUSY_HOST?.trim().toLowerCase();
-    const allowBusyHost = busyRaw === '1' || busyRaw === 'true' || busyRaw === 'yes';
+    const allowBusyHost = isTruthyEnv(env.CANVAS_GRID_ALLOW_BUSY_HOST);
 
     return {pairs, warmup, maxLoad, allowBusyHost};
 }

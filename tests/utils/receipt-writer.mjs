@@ -31,6 +31,54 @@ const
 export const DEFAULT_MAX_LOAD = 4;
 
 /**
+ * @summary Parses a positive integer environment override, returning `fallback` when unset or empty
+ * and throwing a `RangeError` for non-integer or `< 1` values.
+ * @param {String|undefined} raw
+ * @param {Number} fallback
+ * @param {String} name
+ * @returns {Number}
+ */
+export function parsePositiveIntEnv(raw, fallback, name) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+        return fallback;
+    }
+    const parsed = Number(String(raw).trim());
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        throw new RangeError(`${name} must be a positive integer, got "${raw}".`);
+    }
+    return parsed;
+}
+
+/**
+ * @summary Parses a positive finite numeric environment override, returning `fallback` when unset or empty
+ * and throwing a `RangeError` for non-finite or `<= 0` values.
+ * @param {String|undefined} raw
+ * @param {Number} fallback
+ * @param {String} name
+ * @returns {Number}
+ */
+export function parsePositiveNumberEnv(raw, fallback, name) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+        return fallback;
+    }
+    const parsed = Number(String(raw).trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new RangeError(`${name} must be a positive finite number, got "${raw}".`);
+    }
+    return parsed;
+}
+
+/**
+ * @summary Returns `true` when an environment string is `'1'`, `'true'`, or `'yes'` (case-insensitive).
+ * @param {String|undefined} raw
+ * @returns {Boolean}
+ */
+export function isTruthyEnv(raw) {
+    const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    return normalized === '1' || normalized === 'true' || normalized === 'yes';
+}
+
+/**
  * @summary Reads a JSON file if it exists, returning `null` otherwise.
  * @param {String} filePath
  * @returns {Object|null}
