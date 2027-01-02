@@ -16,7 +16,9 @@
         "test:harness-contracts"                     : "node -e \"import('./scripts/run-benchmarks.mjs').then(m => m.ensurePortsFree())\" && CI=true FRAMEWORK=neo APP=bigData npx playwright test tests/benchmark-harness-contracts.spec.mjs --project=chromium-prod",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
+        "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
         "agent-benchmark:summary"                    : "node scripts/generate-agent-benchmark-summary.mjs agent-benchmarks/results --json agent-benchmarks/results/summary.json",
+        "agent-benchmark:verify"                     : "node scripts/verify-agent-results.mjs",
         "benchmark:accurate:all"                     : "node ./scripts/run-benchmarks.mjs --framework=all --suite=all",
         "benchmark:accurate:angular"                 : "FRAMEWORK=angular node ./scripts/run-benchmarks.mjs --framework=angular --suite=all",
         "benchmark:accurate:angular-scrolling"       : "FRAMEWORK=angular node ./scripts/run-benchmarks.mjs --framework=angular --suite=scrolling",
@@ -51,6 +53,10 @@
         "@playwright/test": "^1.63.0",
         "fs-extra": "^11.3.0",
         "glob": "^14.0.6"
+    },
+    "devDependencies": {
+        "ajv": "^8.21.0",
+        "ajv-formats": "^3.0.1"
     },
     "funding": {
         "type": "GitHub Sponsors",
