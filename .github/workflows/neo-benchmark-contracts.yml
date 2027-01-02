@@ -32,6 +32,7 @@ jobs:
       - run: npm run test:canvas-grid:contracts
       - run: npm run test:multi-window:contracts
       - run: npm run test:live-stream:contracts
+      - run: npm run test:local-first:contracts
       - run: npx playwright install --with-deps chromium
       - run: npm run test:big-data-heap-contracts
       - run: node scripts/setup.mjs --neo-only --skip-root-install

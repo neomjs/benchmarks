@@ -431,3 +431,60 @@ LIVE_STREAM_PAIRS=1 ALLOW_BUSY_HOST=1 npm run test:live-stream
 | `LIVE_STREAM_MAX_LOAD` | `4` | Pre-run 1-minute host load threshold (publication still enforces `<= Math.min(LIVE_STREAM_MAX_LOAD, 4)`) |
 | `LIVE_STREAM_ALLOW_BUSY_HOST` / `ALLOW_BUSY_HOST` | `0` | Set `1` to run exploratory checks on a busy host (stamps receipt `NON-PUBLISHABLE`) |
 | `LIVE_STREAM_OUTPUT_DIR` | `test-results/live-stream` | Output directory for `live-stream-receipt.{json,md}` and `live-stream-details.json` |
+
+## 8. Local-First Cold-Restart & Offline IndexedDB Benchmark
+
+This suite runs on the shared benchmark floor (`tests/utils/static-server.mjs`, `tests/utils/stats.mjs`, `tests/utils/receipt-writer.mjs`, `apps/suites/neo/`, `apps/suites/react/`, and `apps/suites/shared/localFirst/`). It compares two production-built local-first comparators sharing an identical deterministic **50,000-row** editable dataset, identical IndexedDB schema/transactions (`apps/suites/shared/localFirst/idbHelpers.mjs`), locked `32px` row / `36px` header / `48px` toolbar geometry at `1280×720` (`apps/suites/shared/localFirst/dataset.mjs`), matched build-time explicit precache Service Worker shells (`apps/suites/shared/localFirst/generatePrecache.mjs`), and an identical Main-Thread screen-verified per-edit clock (`apps/suites/shared/localFirst/offlineClient.mjs`):
+
+- **Neo.mjs (`apps/suites/neo/apps/localfirst/`)**: `neo.mjs@14.3.0` (`dist/production`, `useVdomWorker: false`), executing IndexedDB snapshot hydration and incremental keyed edit transactions inside `Neo.worker.Data` paired with a Turbo Mode `Neo.grid.Container`.
+- **React + AG Grid (`apps/suites/react/apps/localFirst/`)**: React `19.1.1` + AG Grid Community `36.2.0` + Vite `7.1.2` (`vite build`, `animateRows={false}`, explicit `rowHeight={32}`, `headerHeight={36}`, `getRowId`, single batched `applyTransaction({ update })`), executing the identical IndexedDB transactions on the browser main thread.
+
+### Install and Build Both Production Comparators
+
+```bash
+npm --prefix apps/suites/neo ci
+npm --prefix apps/suites/react ci
+npm run build:local-first
+```
+
+`npm run build:local-first` runs `build:suites:neo`, `build:suites:react`, and `node apps/suites/shared/localFirst/generatePrecache.mjs` to emit explicit precache manifests, Service Workers, probe workers, and uncached online-control targets into each workspace's gitignored `dist/` output.
+
+### Run Contracts and Paired Local-First Suite
+
+Fast zero-network contract verification:
+
+```bash
+npm run test:shared-floor
+npm run test:local-first:contracts
+```
+
+Publishable paired local-first benchmark (5 alternating pairs, fresh persistent Chromium profile per arm, isolated warm-up enabled, quiet-host guard refusing 1-minute load average `> 4`):
+
+```bash
+npm run test:local-first
+```
+
+Exploratory or smoke overrides remain runnable, while both JSON and Markdown receipts withhold publication (`publishable: false` / `NON-PUBLISHABLE`) whenever the suite's publication conditions (at least 5 complete pairs, warm-up enabled, and 1-minute host load average `<= 4` as well as within any stricter `LOCAL_FIRST_MAX_LOAD`) are not met:
+
+```bash
+LOCAL_FIRST_PAIRS=2 ALLOW_BUSY_HOST=1 npm run test:local-first
+```
+
+For each scheduled arm step in `buildAlternatingOrder(pairs, {warmup})`, `tests/suites/local-first.spec.mjs`:
+1. Runs an isolated discarded warm-up cycle in a separate temporary Chromium profile when `warmup` is enabled.
+2. Serves the production build via `tests/utils/static-server.mjs` (`Cache-Control: no-store`), verifies the explicit precache Service Worker controller has cached every asset in `localfirst-precache-manifest.json`, verifies production topology and pinned framework versions (`assertMatchingFrameworkVersions`), seeds 50,000 rows + 25 keyed edits, and closes the persistent Chromium context completely.
+3. Stops the fixture HTTP origin server completely and independently verifies TCP/HTTP unreachability from Node before relaunching Chromium.
+4. Relaunches a fresh persistent Chromium process offline (`setOffline(true)` with the origin stopped), measures Cold Offline Time-to-Usable, IndexedDB read latency, W3C main-thread Long Tasks (`observerActive: true`), continuous `requestAnimationFrame` intervals (`p50` / `p95` / `max`), and live DOM geometry parity (`rowHeightPx`, `headerHeightPx`, `visibleRows`), verifying all 25 persisted edits recover in both live store and IndexedDB plus tail row 50,000 scroll durability.
+5. Measures 25 rapid sequential offline keyed edits using the shared screen-verified Main-Thread clock (arming a `MutationObserver` before dispatch and stopping each edit only after durable IndexedDB persistence and live DOM text verification for visible grid cells and status bar, followed by a final `requestAnimationFrame` paint after the burst), plus Long Tasks and rAF intervals, verifying all 38 distinct edited rows intact.
+6. Runs untimed negative uncached probes outside the timed windows across `Document`, `ServiceWorker`, `DedicatedWorker`, `SharedWorker`, and live Neo workers (`Neo.worker.App` / `Neo.worker.Data`), asserting zero uncached network reachability.
+7. Restarts the fixture origin on the exact same port and runs a separate post-reconnect durable recovery control (verifying all 50,000 rows, 38 distinct edited rows, and HTTP 200 online control status), reported independently from `coldOfflineUsable`.
+
+Honest paired receipts are written via `writeReceipt` to gitignored `test-results/local-first/local-first-receipt.json`, `test-results/local-first/local-first-receipt.md`, and `test-results/local-first/local-first-details.json` (override with `LOCAL_FIRST_OUTPUT_DIR`). All regressions and wins (including cold-start Time-to-Usable alongside hydration/edit responsiveness) appear up front in the first paragraph and primary table; never commit busy-host runs as publishable results.
+
+| Variable | Default | Effect |
+| :--- | :--- | :--- |
+| `LOCAL_FIRST_PAIRS` | `5` | Number of alternating fresh-browser pairs (`< 5` stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_WARMUP` | `true` | Set `0`/`false`/`no` to disable isolated warm-up (stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_MAX_LOAD` | `4` | Pre-run 1-minute load-average ceiling (publication always caps at `<= 4`) |
+| `LOCAL_FIRST_ALLOW_BUSY_HOST` / `ALLOW_BUSY_HOST` | `false` | Set `1`/`true`/`yes` for exploratory runs on busy hosts (stamps `NON-PUBLISHABLE`) |
+| `LOCAL_FIRST_OUTPUT_DIR` | `test-results/local-first` | Output directory for JSON/Markdown receipts and detailed pair telemetry |

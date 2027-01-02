@@ -30,6 +30,7 @@
     "apps": [
         "CanvasGrid",
         "LiveStream",
+        "LocalFirst",
         "MultiWindow"
     ]
 }
