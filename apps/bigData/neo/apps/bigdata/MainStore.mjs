@@ -1,7 +1,9 @@
-import Model from './MainModel.mjs';
-import Store from '../../node_modules/neo.mjs/src/data/Store.mjs';
+import Model    from './MainModel.mjs';
+import Pipeline from '../../node_modules/neo.mjs/src/data/Pipeline.mjs';
+import Store    from '../../node_modules/neo.mjs/src/data/Store.mjs';
 
 /**
+ * @summary Store for the Big Data benchmark grid that loads generated rows from the Data Worker through a Pipeline.
  * @class BigData.MainStore
  * @extends Neo.data.Store
  */
@@ -46,80 +48,131 @@ class MainStore extends Store {
         model: Model
     }
 
-    firstnames = [
-        'Amanda', 'Andrew', 'Anthony', 'Ashley', 'Barbara', 'Betty', 'Brian', 'Carol', 'Charles', 'Christopher',
-        'Daniel', 'David', 'Deborah', 'Donna', 'Elizabeth', 'Emily', 'George', 'Jack', 'James', 'Jennifer',
-        'Jessica', 'Joe', 'John', 'Joseph', 'Joshua', 'Karen', 'Kenneth', 'Kelly', 'Kevin', 'Kimberly',
-        'Linda', 'Lisa', 'Margaret', 'Mark', 'Mary', 'Matthew', 'Max', 'Melissa', 'Michael', 'Michelle',
-        'Nancy', 'Patricia', 'Paul', 'Richard', 'Robert', 'Ronald', 'Sam', 'Sandra', 'Sarah', 'Stephanie',
-        'Steven', 'Susan', 'Thomas', 'Timothy', 'Tobias', 'William'
-    ]
-
-    lastnames = [
-        'Adams', 'Allen', 'Anderson', 'Baker', 'Brown', 'Campbell', 'Carter', 'Clark', 'Davis', 'Flores',
-        'Garcia', 'Gonzales', 'Green', 'Hall', 'Harris', 'Hernandez', 'Hill', 'Jackson', 'Johnson', 'Jones',
-        'King', 'Lee', 'Lewis', 'Lopez', 'Martin', 'Martinez', 'Miller', 'Mitchell', 'Moore', 'Nelson',
-        'Nguyen', 'Perez', 'Rahder', 'Ramirez', 'Roberts', 'Rivera', 'Robinson', 'Rodriguez', 'Sanchez', 'Scott',
-        'Smith', 'Taylor', 'Thomas', 'Thompson', 'Torres', 'Uhlig', 'Walker', 'Waters', 'White', 'Williams',
-        'Wilson', 'Wright', 'Young'
-    ]
-
     /**
-     * @param {Object} config
-     * @returns {Neo.collection.Base}
+     * Monotonic identifier incremented on every generation request so superseded Data Worker replies are discarded.
+     * @member {Number} activeLoadId=0
      * @protected
      */
-    createAllItems(config) {
-        config.preventDataGeneration = true;
-        return super.createAllItems(config)
-    }
+    activeLoadId = 0
+    /**
+     * Reusable Data Worker pipeline owned by this store.
+     * @member {Neo.data.Pipeline|null} dataPipeline=null
+     * @protected
+     */
+    dataPipeline = null
 
     /**
-     * Triggered after the amountColumns config got changed
+     * @summary Reloads rows through the Data Worker whenever `amountColumns` changes at runtime.
      * @param {Number} value
      * @param {Number} oldValue
      * @protected
      */
     afterSetAmountColumns(value, oldValue) {
-        if (oldValue !== undefined) {
-            let me    = this,
-                data  = me.generateData(me.amountRows, value),
-                start = performance.now();
-
-            me.model.amountColumns = value;
-
-            console.log('Start generating data and adding to collection');
-
-            if (me.items?.length > 0) {
-                me.clearSilent()
-            }
-
-            // Turbo Mode: Passing false as the 2nd argument disables the eager Record creation.
-            // This enables the Store to use the lazy-load chunking mechanism for massive performance gains.
-            me.add(data, false);
-
-            console.log(`Data generation and collection add total time: ${Math.round(performance.now() - start)}ms`)
+        if (oldValue !== undefined && !this.preventDataGeneration) {
+            this.loadGeneratedData(this.amountRows, value)
         }
     }
 
     /**
-     * Triggered after the amountRows config got changed
+     * @summary Reloads rows through the Data Worker whenever `amountRows` changes at runtime.
      * @param {Number} value
      * @param {Number} oldValue
      * @protected
      */
     afterSetAmountRows(value, oldValue) {
-        if (this.preventDataGeneration) {
-            return
+        if (oldValue !== undefined && !this.preventDataGeneration) {
+            this.loadGeneratedData(value, this.amountColumns)
+        }
+    }
+
+    /**
+     * @summary Prevents the unfiltered projection from triggering a second generation or Data Worker pipeline.
+     * @param {Object} config
+     * @returns {Neo.collection.Base}
+     * @protected
+     */
+    createAllItems(config) {
+        config.pipeline              = null;
+        config.preventDataGeneration = true;
+        return super.createAllItems(config)
+    }
+
+    /**
+     * @summary Destroys the owned Data Worker pipeline alongside the store.
+     * @param {...*} args
+     */
+    destroy(...args) {
+        let me = this;
+
+        me.dataPipeline?.destroy();
+        me.dataPipeline = null;
+        super.destroy(...args)
+    }
+
+    /**
+     * @summary Returns the reusable Data Worker pipeline that generates rows off the App Worker thread.
+     * @returns {Neo.data.Pipeline}
+     * @protected
+     */
+    ensureDataPipeline() {
+        let me = this;
+
+        me.dataPipeline ??= Neo.create(Pipeline, {
+            connection: {
+                className : 'BigData.data.GeneratorConnection',
+                modulePath: 'apps/bigdata/data/GeneratorConnection.mjs'
+            },
+            maxRemoteRetries: 0,
+            store           : me,
+            workerExecution : 'data'
+        });
+
+        if (me.pipeline !== me.dataPipeline) {
+            me.pipeline = me.dataPipeline
         }
 
-        let me    = this,
-            data  = me.generateData(value, me.amountColumns),
-            start = performance.now();
+        return me.dataPipeline
+    }
+
+    /**
+     * @summary Requests generated rows from the Data Worker pipeline and commits them unless superseded.
+     * @param {Number} amountRows
+     * @param {Number} amountColumns
+     * @returns {Promise<Object[]|null>}
+     * @protected
+     */
+    async loadGeneratedData(amountRows, amountColumns) {
+        let me       = this,
+            loadId   = ++me.activeLoadId,
+            start    = performance.now(),
+            pipeline = me.ensureDataPipeline();
+
+        if (pipeline.workerExecution === 'data' && !pipeline.remoteId) {
+            await pipeline.initRemoteExecution()
+        }
+
+        if (me.isDestroyed || me.activeLoadId !== loadId) {
+            return null
+        }
+
+        if (pipeline.remoteInitializationError) {
+            throw pipeline.remoteInitializationError
+        }
+
+        let data = await pipeline.read({amountColumns, amountRows});
+
+        if (me.isDestroyed || me.activeLoadId !== loadId || !Array.isArray(data)) {
+            return null
+        }
+
+        if (me.model.amountColumns !== amountColumns) {
+            me.model.amountColumns = amountColumns;
+            me.fire('columnsChange', {amountColumns, amountRows})
+        }
 
         console.log('Start generating data and adding to collection');
 
-        if (me.items?.length > 0) {
+        if (me.holdsRecords()) {
             me.clearSilent()
         }
 
@@ -127,45 +180,20 @@ class MainStore extends Store {
         // This enables the Store to use the lazy-load chunking mechanism for massive performance gains.
         me.add(data, false);
 
-        console.log(`Data generation and collection add total time: ${Math.round(performance.now() - start)}ms`)
+        console.log(`Data generation and collection add total time: ${Math.round(performance.now() - start)}ms`);
+
+        return data
     }
 
     /**
-     * @param {Number} amountRows
-     * @param {Number} amountColumns
-     * @returns {Object[]}
+     * @summary Starts the initial Data Worker row load once all store configs have been applied.
      */
-    generateData(amountRows, amountColumns) {
-        console.log('Start creating data', {amountRows, amountColumns});
+    onConstructed() {
+        super.onConstructed();
 
-        let me               = this,
-            start            = performance.now(),
-            amountFirstnames = me.firstnames.length,
-            amountLastnames  = me.lastnames.length,
-            records          = [],
-            row              = 0,
-            column, record;
-
-        for (; row < amountRows; row++) {
-            column = 7;
-            record = {
-                id       : row + 1,
-                counter  : Math.round(Math.random() * 100),
-                firstname: me.firstnames[Math.floor(Math.random() * amountFirstnames)],
-                lastname : me.lastnames[ Math.floor(Math.random() * amountLastnames)],
-                progress : Math.round(Math.random() * 100)
-            };
-
-            for (; column <= amountColumns; column++) {
-                record['number' + column] = Math.round(Math.random() * 10000)
-            }
-
-            records.push(record)
+        if (!this.preventDataGeneration) {
+            this.loadGeneratedData(this.amountRows, this.amountColumns)
         }
-
-        console.log(`Data creation total time: ${Math.round(performance.now() - start)}ms`);
-
-        return records
     }
 }
 
