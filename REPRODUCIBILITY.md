@@ -184,6 +184,45 @@ Each run emits `report.json` alongside legible cropped before/after PNGs under `
 - **Sampled compositor frame ≠ physical screen scanout:** `Page.startScreencast` captures sampled compositor PNG copies on Chromium's monotonic `TimeTicks` clock, bounded by `[precedingNonmatchingFrameMs - clockUncertaintyMs, firstReadableFrameMs + clockUncertaintyMs]`; it does not measure display scanout latency.
 - **Conservative exact-crop witness:** Requiring an exact match against the settled text crop is conservative; text painted with a fallback font may have been readable earlier.
 
+### Big Data multi-isolate JS heap diagnostic
+
+`tests/big-data-heap.spec.mjs` measures V8 used JS heap (`Runtime.getHeapUsage`) across the page and every worker in the browser context for both built Big Data production apps (`apps/bigData/neo/dist/production/apps/bigdata/` and `apps/bigData/react/dist/`). It is strictly opt-in (`playwright.config.mjs` ignores it unless `NEO_BIG_DATA_HEAP=1`), so ordinary timing suites (`npm run test:all`, `test:neo-big-data`, `test:react-big-data`, `test:harness-contracts`) run without heap profiling or forced GC.
+
+Build both production apps first (via `npm run setup`, or directly with `npm --prefix apps/bigData/neo ci && npm --prefix apps/bigData/neo run build-all -- -l no` and `npm --prefix apps/bigData/react ci && npm --prefix apps/bigData/react run build`), then run:
+
+```bash
+# Deterministic contract tests (no 100k allocation, no app servers needed)
+npm run test:big-data-heap-contracts
+
+# Full paired production run on chromium-prod (1 worker, 0 retries, fresh browsers per arm)
+npm run test:big-data-heap
+
+# Optional flags: multiple pairs, alternating starting arm, VDom worker arm, or custom sampling cadence
+npm run test:big-data-heap -- --pairs=2 --first-arm=react --sample-interval-ms=40
+npm run test:big-data-heap -- --vdom-worker=true
+```
+
+Each invocation creates a dedicated directory under `reports/big-data-heap/run-<timestamp>/` (outside Playwright's wiped `test-results/` and outside `test-results-data/`) holding `big-data-heap-report.json`, `playwright-results.json`, and `benchmark-system-info.json`, so reports survive subsequent runs of unrelated Playwright specs. Paths inside `test-results/` or `test-results-data/` are rejected, and Neo's built bundle version (`apps/bigData/neo/dist/production/resources/engine-provenance.json`) is verified against `apps/bigData/neo/package.json` before measuring.
+
+What each pair runs (in fresh headless Chromium browsers per arm, alternating which app runs first between the unforced and forced-GC passes and across pairs):
+1. **Unforced pass (`unforced`)**: Continuous multi-isolate polling (default 40 ms interval, zero forced GC) across the same document through `1,000 × 50` → `1,000 × 200` → `100,000 × 200` → `1,000 × 200` (Cycle 1) → `100,000 × 200` → `1,000 × 200` (Cycle 2), driven through native UI controls with bounded scalar verification (ARIA counts, owning population, settled visible row, and Neo Turbo Mode lazy tail check). Any missing worker during polling or at a checkpoint marks the pass `inconclusive`.
+2. **Forced-GC pass (`forcedGc`)**: Same document sequence in a fresh browser with two `HeapProfiler.collectGarbage` rounds per distinct isolate at each settled checkpoint, followed by a surviving-shell **lifecycle control** (on Neo: removing the Grid and its owned Store, mounting a Grid with an externally owned 20,000-row Store, removing the Grid while the external owner retains the Store, then releasing the external Store while the Viewport and workers stay alive; on React: explicitly marked `unsupported` because `App.jsx` renders `<Grid>` unconditionally inside one root without an independent unmount seam).
+
+Report schema (`big-data-heap/2`) fields:
+- Top-level provenance: `schema`, `status` (`complete` or `inconclusive`), `reason` (populated on partial write if a run throws), `startedAt`, `finishedAt`, `project`, `sampleIntervalMs`, `gitSha`, `libraries` (with `neo` taken from the verified built bundle `engine-provenance.json`), `host`.
+- Per pair (`pairs[]`): `armOrder`, `arms.{neo,react}.passes.{unforced,forcedGc}` (`topology`, `expectedTopology`, raw `checkpoints`, `rawSamples`, recomputed `aggregates`, and `lifecycleControl`), and `comparison.{unforced,forcedGc}` (`allIsolates` vs `pageOnly` per checkpoint and `excludingWorkersReversesRanking`).
+- All aggregates (`maxObservedAllIsolates`, `<= 100 ms` span-filtered `maxObservedFilteredAllIsolates`, `maxObservedPageOnly`, `samplingUncertainty`, `checkpoints`, `replacementDeltas`) are deterministically recomputable from the saved raw observations via `summarizeHeapPass()` in `tests/utils/big-data-heap-helpers.mjs`.
+
+| Variable / Flag | Default | Effect |
+|:---|:---|:---|
+| `NEO_BIG_DATA_HEAP` | set by `test:big-data-heap` | `1` opts `tests/big-data-heap.spec.mjs` into Playwright collection and isolates default outputs |
+| `--pairs` / `NEO_HEAP_PAIRS` | `1` | number of alternating Neo/React pairs to run |
+| `--first-arm` / `NEO_HEAP_FIRST_ARM` | `neo` | arm that runs first in Pair 1's unforced pass (`neo` or `react`; forced-GC pass reverses it) |
+| `--vdom-worker` / `NEO_USE_VDOM_WORKER` | app default (`false`) | overrides Neo `useVdomWorker` and reconciles the expected `dedicated-vdom-worker` isolate |
+| `--sample-interval-ms` / `NEO_HEAP_SAMPLE_INTERVAL_MS` | `40` | target spacing in ms for the unforced polling pass |
+| `--out-dir` / `NEO_HEAP_OUT` | `reports/big-data-heap/run-<timestamp>` | dedicated output directory outside `test-results/` and `test-results-data/` |
+| `NEO_BENCHMARK_PORT` / `REACT_PREVIEW_PORT` | `8080` / `4173` | ports for the Neo production file server and React `vite preview` server |
+
 ## 4. Viewing the Reports
 
 After the test runs are complete, the raw JSON results are stored in the `test-results-data` directory.

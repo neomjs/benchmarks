@@ -58,4 +58,15 @@ The summarized, version-controlled benchmark reports are generated in the root d
 | **scroll-horizontal-200-cols (8 render-gated hops)** | 256.52 ms | 134.60 ms | 1.9× slower — AG Grid reaches target 1.9× sooner (`0.00 ms` Long-Task block, `16.74 ms` vs. `16.78 ms` Max RAF) |
 | **scroll-diagonal-2d (8 render-gated hops)** | 270.56 ms | 133.50 ms | 2.0× slower — AG Grid reaches target 2.0× sooner (`0.00 ms` Long-Task block, `16.72 ms` vs. `16.76 ms` Max RAF) |
 
+### Big Data Multi-Isolate JS Heap at `100,000 × 200` (Post-GC Only, Chromium `156`, Apple M5 Max)
+
+Measuring only the page's own JS heap (`performance.memory` / single-target CDP) reports **2.35 MiB** for Neo and reverses the comparison, because Neo's `Grid` Store and rows live in the App Worker while React + AG Grid hold live rows in the page isolate. The table below sums V8 `Runtime.getHeapUsage` (`usedSize`) across every distinct isolate after two per-isolate GC collections (`npm run test:big-data-heap`; uncollected pre-GC values are omitted because they reflect dead transient garbage rather than retained live rows):
+
+| Arm (Production Build) | Page Isolate | App / Data Worker(s) | All Isolates (`100,000 × 200`, Cycle 1 / 2) | Return to `1,000 × 200` (Cycle 1 / 2) |
+|:---|---:|---:|---:|---:|
+| **Neo.mjs `14.3.0`** (published) | 2.35 / 2.36 MiB | 609.87 + 0.76 / 610.30 + 0.79 MiB | **612.98 / 613.45 MiB** | 18.43 / 18.60 MiB |
+| **React `19.1.1` + AG Grid `36.2.0`** | 114.28 / 114.43 MiB | 0.27 / 0.34 MiB | **114.56 / 114.78 MiB** | 11.83 / 12.05 MiB |
+
+**Why published `14.3.0` holds ~613 MiB here:** `apps/bigData/neo`'s `generateData()` builds 200-field rows incrementally inside the App Worker (`record['number' + col] = ...`), which puts every row in V8 dictionary mode (~6 KB/row), whereas React generates rows in a worker and sends them across `postMessage`, producing compact fast-mode copies (~1.1 KB/row). Moving Neo's row generation across the Data Worker + fixing `Store#assignInternalId` dictionary fallback (`#79`, `neomjs/neo#25741`, `#82` for `neo.mjs 14.4.0`) drops Neo's post-GC App Worker to **93.42 MiB** (**96.51 MiB** all isolates vs. React's **114.55 MiB**), which will be republished in the official paired table once `14.4.0` ships on npm.
+
 See the [Reproducing the Benchmarks](./REPRODUCIBILITY.md) guide for full instructions on running the suites locally.

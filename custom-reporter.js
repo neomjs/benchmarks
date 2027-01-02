@@ -21,7 +21,11 @@ class BenchmarkSystemReporter {
     };
 
     // Write detailed system info to file for benchmark results
-    fs.writeJsonSync(process.env.NEO_BENCHMARK_SYSTEM_INFO_FILE || 'benchmark-system-info.json', fullSystemInfo, { spaces: 2 });
+    const defaultSystemInfoFile = process.env.NEO_BIG_DATA_HEAP === '1'
+      ? `${process.env.NEO_HEAP_OUT || 'reports/big-data-heap'}/benchmark-system-info.json`
+      : 'benchmark-system-info.json';
+    const systemInfoFile = process.env.NEO_BENCHMARK_SYSTEM_INFO_FILE || defaultSystemInfoFile;
+    fs.outputJsonSync(systemInfoFile, fullSystemInfo, { spaces: 2 });
 
     // Enhanced console output for benchmarks
     console.log('\n' + '='.repeat(50));

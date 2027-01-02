@@ -14,6 +14,8 @@
         "test:react"                                 : "FRAMEWORK=react npx playwright test tests/react.spec.mjs",
         "test:react-scrolling"                       : "FRAMEWORK=react npx playwright test tests/react-scrolling.spec.mjs",
         "test:harness-contracts"                     : "node -e \"import('./scripts/run-benchmarks.mjs').then(m => m.ensurePortsFree())\" && CI=true FRAMEWORK=neo APP=bigData npx playwright test tests/benchmark-harness-contracts.spec.mjs --project=chromium-prod",
+        "test:big-data-heap"                         : "node scripts/run-big-data-heap.mjs",
+        "test:big-data-heap-contracts"               : "FRAMEWORK=none PLAYWRIGHT_JSON_OUTPUT_FILE=test-results/big-data-heap-contracts/playwright-results.json NEO_BENCHMARK_SYSTEM_INFO_FILE=test-results/big-data-heap-contracts/benchmark-system-info.json npx playwright test tests/big-data-heap-contracts.spec.mjs --project=chromium-prod --workers=1 --retries=0 --output test-results/big-data-heap-contracts/playwright",
         "test:agent-benchmarks"                      : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/agent-benchmark-harness.spec.mjs",
         "test:operate-task"                          : "npx playwright test -c agent-benchmarks/playwright.config.mjs agent-benchmarks/operate-task.spec.mjs",
         "test:verify-agent-results"                  : "node --test scripts/test-verify-agent-results.mjs",
