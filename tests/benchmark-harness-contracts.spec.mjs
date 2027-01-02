@@ -16,6 +16,10 @@ import {
     scrollScenarios
 } from './utils/hop-trace-helpers.mjs';
 import {
+    evaluateArmComparisonVerdict,
+    validateProductionBuild
+} from './utils/first-readable-row-helpers.mjs';
+import {
     buildBenchmarkConfig,
     prepareSafeResultsDir,
     resolveSafeResultsDir
@@ -553,17 +557,38 @@ test.describe('Hop trace contracts (#27)', () => {
         expect(trace.incomplete).toEqual([expect.stringContaining('"scrollEvent"')])
     });
 
-    test('the trace spec is collected only through its dedicated command', async () => {
-        test.skip(process.env.NEO_TRACE === '1', 'NEO_TRACE=1 is the opt-in: the config collects the trace spec by design');
+    test('opt-in diagnostic specs are collected only through their dedicated commands', async () => {
+        test.skip(
+            process.env.NEO_TRACE === '1' || process.env.NEO_FIRST_READABLE === '1',
+            'Opt-in diagnostic flags are active: config collects the opted-in spec by design'
+        );
 
         const {scripts} = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))),
               specs     = fs.readdirSync(new URL('./', import.meta.url)).filter(name => name.endsWith('.spec.mjs')),
               ignored   = file => [playwrightConfig.testIgnore ?? []].flat().some(pattern => pattern.test(file));
 
-        // `npx playwright test` and `npm run test:all` leave the trace inactive and every other spec collected
-        expect(specs.filter(ignored)).toEqual(['neo-big-data-trace.spec.mjs']);
+        // `npx playwright test` and `npm run test:all` leave opt-in diagnostics inactive and every other spec collected
+        expect(specs.filter(ignored).sort()).toEqual([
+            'narrow-screen-first-readable-row.spec.mjs',
+            'neo-big-data-trace.spec.mjs'
+        ]);
         expect(scripts['benchmark:trace:neo-scroll']).toContain('NEO_TRACE=1 ');
         expect(scripts['benchmark:trace:neo-scroll']).toContain('tests/neo-big-data-trace.spec.mjs');
+        expect(scripts['benchmark:first-readable:narrow']).toContain('run-first-readable-narrow.mjs');
+
+        // Default scroll benchmarks collect no screenshots or screencast capture
+        for (const specFile of ['tests/neo-big-data.spec.mjs', 'tests/react-big-data.spec.mjs']) {
+            const src = fs.readFileSync(path.resolve(process.cwd(), specFile), 'utf8');
+            expect(src).not.toMatch(/startScreencast|captureScreenshot|\.screenshot\(/);
+        }
+
+        // First-readable verdict discipline refuses to award a winner on overlap, skip, or unsupported metric
+        const validA = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 250, fcpMs: 120, firstDomRowMs: 230, uncertaintyIntervalMs: {lowerMs: 230, upperMs: 255}};
+        const overlapB = {supported: true, readable: true, skippedFrame: false, firstReadableFrameMs: 260, fcpMs: 130, firstDomRowMs: 240, uncertaintyIntervalMs: {lowerMs: 240, upperMs: 265}};
+        expect(evaluateArmComparisonVerdict([validA], [overlapB]).verdict).toBe('inconclusive');
+        expect(evaluateArmComparisonVerdict([{...validA, skippedFrame: true}], [{...overlapB, uncertaintyIntervalMs: {lowerMs: 400, upperMs: 420}}]).verdict).toBe('inconclusive');
+        expect(validateProductionBuild('neo', {pathname: '/apps/bigdata/', neoEnvironment: 'development', appWorkerUrl: '/src/worker/App.mjs', engineProvenance: null}).valid).toBe(false);
+        expect(validateProductionBuild('react', {scripts: ['/@vite/client', '/src/main.jsx'], workerUrl: '/src/data.worker.js'}).valid).toBe(false);
     });
 
     test('NEO_BENCHMARK_PORT moves the Neo dev server and every base URL off 8080 (#32)', async () => {
